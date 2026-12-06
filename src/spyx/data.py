@@ -168,10 +168,14 @@ def angle_code(neuron_count, min_val, max_val):
     :min_val: A lower bound on the continuous input channel
     :max_val: An upper bound on the continuous input channel.
     """
-    neurons = jnp.linspace(min_val, max_val, neuron_count)
+    # Interior edges of ``neuron_count`` equal-width bins over [min_val, max_val].
+    # With ``neuron_count`` edges spanning the whole range, the last channel was
+    # only reached at ``max_val``. ``right=True`` keeps an edge value in the
+    # lower bin, so the midpoint of an even split maps as it did before.
+    edges = jnp.linspace(min_val, max_val, neuron_count + 1)[1:-1]
 
     def _call(obs):
-        digital = jnp.digitize(obs, neurons) - 1
+        digital = jnp.digitize(obs, edges, right=True)
         digital = jnp.clip(digital, 0, neuron_count - 1)
         return jax.nn.one_hot(digital, neuron_count)
 
@@ -291,11 +295,12 @@ class AngleCode(grain.MapTransform):
         self.max_val = max_val
         self.input_key = input_key
         self.output_key = output_key
-        self.neurons = np.linspace(min_val, max_val, neuron_count)
+        # Interior edges of the same equal-width bins as ``angle_code``.
+        self.neurons = np.linspace(min_val, max_val, neuron_count + 1)[1:-1]
 
     def map(self, record):
         obs = record[self.input_key]
-        digital = np.digitize(obs, self.neurons) - 1
+        digital = np.digitize(obs, self.neurons, right=True)
         idx = np.clip(digital, 0, self.neuron_count - 1)
         record[self.output_key] = np.eye(self.neuron_count, dtype=np.uint8)[idx]
         return record

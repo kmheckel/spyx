@@ -60,6 +60,28 @@ def test_angle_code_transform():
     assert np.all(np.sum(new_record["obs"], axis=-1) == 1)
 
 
+def test_angle_code_uses_every_channel():
+    """Values spread over [min_val, max_val) reach every channel.
+
+    With ``neuron_count`` edges on [min_val, max_val], the last channel only
+    fired for ``x == max_val``; the range is now split into ``neuron_count``
+    equal bins, for the functional encoder and the Grain transform alike.
+    """
+    neuron_count = 4
+    obs = np.linspace(0.0, 1.0, 1000, endpoint=False)
+
+    fn_onehot = np.asarray(data.angle_code(neuron_count, 0.0, 1.0)(jnp.asarray(obs)))
+    transform = data.AngleCode(neuron_count=neuron_count, min_val=0.0, max_val=1.0)
+    grain_onehot = transform.map({"obs": obs.copy()})["obs"]
+
+    for onehot in (fn_onehot, grain_onehot):
+        counts = onehot.sum(axis=0)
+        assert np.all(counts > 0), counts
+        # Equal-width bins: each channel gets about a quarter of the values.
+        assert np.all(np.abs(counts - len(obs) / neuron_count) <= 1), counts
+    np.testing.assert_array_equal(fn_onehot, grain_onehot)
+
+
 # ---------------------------------------------------------------------------
 # Latency / time-to-first-spike encoding (issue #21)
 # ---------------------------------------------------------------------------
