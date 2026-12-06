@@ -3,6 +3,16 @@
 All notable changes to Spyx are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`spyx.data.angle_code` / `AngleCode`** split `[min_val, max_val]` into
+  `neuron_count` equal-width bins. They used `neuron_count` edges over the
+  range, so the last channel only fired at `x == max_val` (with 4 channels,
+  values in `[0, 1)` landed in 3 channels only). Values away from `min_val`
+  and `max_val` can map to a different channel than before.
+
 ## [1.0.0] — 2026-07-06
 
 The **modernization release** and Spyx's first stable major: Spyx moves from
