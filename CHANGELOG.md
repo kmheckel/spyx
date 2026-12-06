@@ -3,6 +3,15 @@
 All notable changes to Spyx are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`spyx.nir.to_nir`** raises `NotImplementedError` for a layer it cannot map
+  to a NIR node (for example `LI` or `ALIF`) instead of printing a warning and
+  skipping it. A skipped layer left its predecessor wired straight to the next
+  node, so the exported graph described a different network.
+
 ## [1.0.0] — 2026-07-06
 
 The **modernization release** and Spyx's first stable major: Spyx moves from
