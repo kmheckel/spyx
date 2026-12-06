@@ -478,7 +478,10 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
         and continuous time constants with no int8/int4 or scale/zero-point
         fields, so it cannot carry quantization; export to NIR *before*
         quantizing (or target ONNX + onnxruntime for an int8 deployment — see
-        ``docs/how-to/deploy.md``)."""
+        ``docs/how-to/deploy.md``).
+    :raises NotImplementedError: if a layer has no NIR mapping (for example
+        ``LI``, ``ALIF`` or ``ResonateFire``). The export never returns a graph
+        that leaves out part of the model."""
 
     nodes = {"input": nir.Input(input_shape), "output": nir.Output(output_shape)}
     edges = []
@@ -659,10 +662,13 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             cur_shape = (int(np.prod(cur_shape)),)
 
         else:
-            print(
-                f"[Warning] Layer {type(layer)} not recognized/supported for NIR export."
+            # Skipping the layer would wire its predecessor straight to the next
+            # node, so the returned graph would describe a different network.
+            raise NotImplementedError(
+                f"Layer {i} ({type(layer).__name__}) has no NIR export mapping, "
+                "so the exported graph would not describe this model. Remove "
+                "the layer or replace it with a supported one before exporting."
             )
-            continue
 
         edges.append((prev_node, node_key))
         prev_node = node_key
