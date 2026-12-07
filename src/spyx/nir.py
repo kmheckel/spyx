@@ -146,18 +146,58 @@ def _nir_to_spyx_param(arr):
     return a.transpose(1, 2, 0) if a.ndim == 3 else a
 
 
-def _nnx_pad_to_nir(pad):
+def _pair(value):
+    """Expand an nnx int-or-sequence conv option (None meaning 1) to 2 ints."""
+    values = np.atleast_1d(np.asarray(1 if value is None else value)).astype(int)
+    return tuple(int(v) for v in (values.tolist() * 2 if values.size == 1 else values))
+
+
+def _nnx_pad_to_nir(layer, spatial):
     """Translate an ``nnx.Conv`` padding to NIR's convolution padding form.
 
     NIR accepts the lowercase strings ``'same'`` / ``'valid'`` or explicit
-    (symmetric) integer pad amounts per spatial dim. nnx stores either an
-    uppercase ``'SAME'`` / ``'VALID'`` string or a sequence of ``(low, high)``
-    pairs; NIR only models symmetric padding, so the low pad of each pair is
-    used (spyx never emits asymmetric conv padding).
+    integer pad amounts per spatial dim, applied to both sides. nnx stores an
+    uppercase ``'SAME'`` / ``'VALID'`` string or ``(low, high)`` pairs. NIR's
+    ``'same'`` keeps the input size, which matches nnx ``'SAME'`` only for
+    stride 1, so a strided ``'SAME'`` is written as explicit pad amounts.
+
+    Explicit pads are written as the low pad of each dim. A conv reads the
+    same windows with ``(low, low)`` as with ``(low, high)`` when the output
+    size is unchanged (the extra high pad is never read); otherwise NIR cannot
+    represent the padding and the export is refused.
+
+    :param layer: the ``nnx.Conv`` being exported.
+    :param spatial: its input spatial size ``(N_x, N_y)``.
+    :raises NotImplementedError: if the padding is not symmetric enough for NIR.
     """
+    pad = layer.padding
+    strides = _pair(layer.strides)
     if isinstance(pad, str):
-        return pad.lower()
-    return tuple(int(lo) for (lo, _hi) in pad)
+        if pad.upper() != "SAME" or strides == (1, 1):
+            return pad.lower()
+    span = [
+        d * (k - 1) + 1
+        for d, k in zip(
+            _pair(layer.kernel_dilation), _pair(layer.kernel_size), strict=True
+        )
+    ]
+    if isinstance(pad, str):
+        # nnx SAME: output ceil(n / s), extra pad on the high side.
+        totals = [
+            max(0, (-(-n // s) - 1) * s + w - n)
+            for n, s, w in zip(spatial, strides, span, strict=True)
+        ]
+        pad = [(t // 2, t - t // 2) for t in totals]
+    pairs = [(int(lo), int(hi)) for lo, hi in pad]
+    for n, (lo, hi), s, w in zip(spatial, pairs, strides, span, strict=True):
+        if (n + lo + hi - w) // s != (n + 2 * lo - w) // s:
+            raise NotImplementedError(
+                f"{type(layer).__name__} padding {layer.padding!r} needs (low, "
+                f"high) = ({lo}, {hi}) for input size {n} and stride {s}; NIR "
+                "pads both sides equally and cannot represent it. Use explicit "
+                "symmetric padding or an input size that needs none."
+            )
+    return tuple(lo for lo, _hi in pairs)
 
 
 def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
@@ -190,6 +230,7 @@ def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
             kernel_size=tuple(int(k) for k in node.weight.shape[-2:]),
             strides=strides,
             padding=padding,
+            kernel_dilation=_pair(node.dilation),
             use_bias=node.bias is not None,
             rngs=rngs,
         )
@@ -478,7 +519,10 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
         and continuous time constants with no int8/int4 or scale/zero-point
         fields, so it cannot carry quantization; export to NIR *before*
         quantizing (or target ONNX + onnxruntime for an int8 deployment — see
-        ``docs/how-to/deploy.md``)."""
+        ``docs/how-to/deploy.md``).
+    :raises NotImplementedError: if a conv's padding needs more padding on one
+        side than NIR's symmetric pads can express (for example a 3x3 ``SAME``
+        conv with stride 2 on an even input size)."""
 
     nodes = {"input": nir.Input(input_shape), "output": nir.Output(output_shape)}
     edges = []
@@ -522,19 +566,34 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             cur_shape = cur_shape[:-1] + (int(layer.kernel.shape[-1]),)
 
         elif isinstance(layer, nnx.Conv):
+            kernel = np.array(layer.kernel[...])
+            groups = int(layer.feature_group_count)
+            if groups > 1:
+                # nir 1.0.7 infers a conv's input channels from weight.shape[1]
+                # and ignores `groups`, so a grouped weight fails type inference.
+                # Export the equivalent dense kernel: each output-channel group
+                # reads only its own input-channel block, zero elsewhere.
+                kh, kw, cin_g, cout = kernel.shape
+                cout_g = cout // groups
+                dense = np.zeros((kh, kw, cin_g * groups, cout), kernel.dtype)
+                for g in range(groups):
+                    dense[
+                        :, :, g * cin_g : (g + 1) * cin_g, g * cout_g : (g + 1) * cout_g
+                    ] = kernel[:, :, :, g * cout_g : (g + 1) * cout_g]
+                kernel = dense
             # NNX Conv is HWIO, NIR is OIHW
-            weight = np.array(layer.kernel[...].transpose((3, 2, 0, 1)))
+            weight = kernel.transpose((3, 2, 0, 1))
             spatial = tuple(cur_shape[-2:])  # (N_x, N_y)
             conv_node = nir.Conv2d(
                 input_shape=spatial,  # required to disambiguate the shape
                 weight=weight,
                 bias=np.array(layer.bias[...]) if layer.bias is not None else None,
-                dilation=1,  # Default
+                dilation=_pair(layer.kernel_dilation),
                 stride=layer.strides,
                 # Honour the layer's actual padding (SAME / VALID / explicit)
                 # instead of assuming SAME, which mis-shapes VALID convs.
-                padding=_nnx_pad_to_nir(layer.padding),
-                groups=1,
+                padding=_nnx_pad_to_nir(layer, spatial),
+                groups=1,  # grouped kernels are exported dense, see above
             )
             nodes[node_key] = conv_node
             # nir.Conv2d infers the exact output shape (C_out, N_x, N_y) from the
