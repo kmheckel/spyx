@@ -118,6 +118,36 @@ def test_nir_export_import_conv_valid_padding():
     )
 
 
+@pytest.mark.parametrize(
+    ("size", "conv_kwargs"),
+    [
+        (8, {"kernel_dilation": 2}),
+        (8, {"feature_group_count": 2}),
+        (9, {"strides": 2}),  # SAME pads (1, 1)
+        (8, {"strides": 2, "padding": [(1, 0), (1, 0)]}),  # high pad never read
+    ],
+)
+def test_nir_export_import_conv_attributes(size, conv_kwargs):
+    """Dilation, feature groups and strided SAME padding must survive the round
+    trip (they were exported as dilation=1, groups=1 and a stride-less 'same').
+    """
+    conv = nnx.Conv(2, 4, (3, 3), rngs=nnx.Rngs(0), **conv_kwargs)
+    x = jax.random.normal(jax.random.PRNGKey(14), (4, 3, size, size, 2))
+    out_shape = conv(x[0]).shape[1:]  # (H', W', C_out)
+    original = nn.Sequential(conv, nn.IF(out_shape))
+    _roundtrip(original, (2, size, size), (4, *out_shape[:2]), x)
+
+
+@pytest.mark.parametrize("conv_kwargs", [{"strides": 2}, {"padding": [(0, 1), (0, 1)]}])
+def test_to_nir_conv_asymmetric_padding_raises(conv_kwargs):
+    """NIR pads both sides equally. On 8x8, SAME with stride 2 needs (0, 1),
+    which a symmetric pad cannot reproduce, so the export must refuse it.
+    """
+    original = nn.Sequential(nnx.Conv(2, 4, (3, 3), rngs=nnx.Rngs(0), **conv_kwargs))
+    with pytest.raises(NotImplementedError, match="padding"):
+        spyx_nir.to_nir(original, {"input": (2, 8, 8)}, {"output": (4, 4, 4)})
+
+
 def test_nir_export_import_sumpool_same_padding():
     """SAME-padding SumPool must export explicit (non-zero) NIR pad and re-import
     as a SAME pool, reproducing the original output on an odd spatial size.

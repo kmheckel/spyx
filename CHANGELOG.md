@@ -3,6 +3,17 @@
 All notable changes to Spyx are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`spyx.nir.to_nir`** exports `nnx.Conv` `kernel_dilation` and
+  `feature_group_count` (grouped kernels as the equivalent dense kernel, which
+  nir 1.0.7 can type-check), and writes strided `SAME` padding as explicit pad
+  amounts. They were exported as `dilation=1`, `groups=1` and a stride-less
+  `'same'`. Padding that NIR's symmetric pads cannot reproduce now raises
+  `NotImplementedError`. `from_nir` imports the dilation.
+
 ## [1.0.0] — 2026-07-06
 
 The **modernization release** and Spyx's first stable major: Spyx moves from
