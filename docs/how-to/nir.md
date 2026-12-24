@@ -45,7 +45,7 @@ nir.write("model.nir", nir_graph)
 Three conventions to be aware of:
 
 - `dt` is the simulation timestep used to convert Spyx's discrete decay factors into NIR's continuous time constants: `tau = dt / (1 - beta)`. Use the same `dt` on export and import.
-- The input gain is written so that one forward-Euler step of length `dt` reproduces Spyx's `V = beta * V + x`: `r = tau / dt` for leaky neurons, `r = 1 / dt` for `IF` and `RIF`, and `w_in = tau_syn / dt` for the current-based ones. `from_nir` ignores `r` and `w_in`, so check the gain yourself when importing a graph made by another tool.
+- The input gain is written so that one forward-Euler step of length `dt` reproduces Spyx's `V = beta * V + x`: `r = tau / dt` for leaky neurons, `r = 1 / dt` for `IF` and `RIF`, and `w_in = tau_syn / dt` for the current-based ones. Spyx updates the synaptic current first and uses the new value for the membrane in the same step. A simulator that updates both at once runs `CuBaLIF` / `RCuBaLIF` membranes one step late; no choice of gain removes that. `from_nir` ignores `r` and `w_in`, so check the gain yourself when importing a graph made by another tool.
 - Layers `to_nir` cannot map to a NIR node (for example the non-spiking `LI` readout or `ALIF`) raise `NotImplementedError`: the export never returns a graph that leaves out part of the model. (`ActivityRegularization` and `nnx.Dropout` do nothing at inference and are left out.) End a network you intend to export on a supported layer.
 
 ## Export a recurrent model

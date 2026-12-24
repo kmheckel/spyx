@@ -327,7 +327,9 @@ def test_exported_neuron_matches_forward_euler(neuron, dt):
 
     Round trips cannot see this: ``from_nir`` ignores ``r`` and ``w_in``. Here a
     forward-Euler step of the NIR equations is compared with Spyx's membrane,
-    with the threshold out of reach so that no reset takes part.
+    with the threshold out of reach so that no reset takes part. The current is
+    updated before the membrane, as in Spyx; a simulator that updates both at
+    once has the same current-based membrane one step later.
     """
     decays = {
         nn.LIF: {"beta": 0.9},

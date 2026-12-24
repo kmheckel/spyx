@@ -31,7 +31,8 @@ All notable changes to Spyx are documented here. This project adheres to
   under a forward-Euler step: `r = tau / dt` for leaky neurons, `r = 1 / dt` for
   `IF` / `RIF`, and `w_in = tau_syn / dt` for `CuBaLIF` / `RCuBaLIF`. `r` was
   `beta` (or 1), so other NIR tools ran exported neurons with far too little
-  input. Spyx round trips are unchanged; **re-export graphs made for other
+  input. (Simulators that update current and membrane at once still run the
+  current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
 
 ## [1.0.0] — 2026-07-06
