@@ -269,6 +269,23 @@ def test_nir_export_resonatefire_not_implemented():
         spyx_nir.to_nir(model, {"input": (8,)}, {"output": (6,)})
 
 
+@pytest.mark.parametrize("layer_cls", [nn.LI, nn.ALIF])
+def test_to_nir_unsupported_layer_raises(layer_cls):
+    """A layer without a NIR mapping must abort the export.
+
+    Skipping it wires the previous node straight to the next one, so the
+    returned graph describes a different network (here the Linear layer
+    without the neuron that follows it).
+    """
+    rngs = nnx.Rngs(0)
+    model = nn.Sequential(
+        nnx.Linear(3, 4, rngs=rngs),
+        layer_cls((4,), rngs=rngs),
+    )
+    with pytest.raises(NotImplementedError, match=rf"\({layer_cls.__name__}\)"):
+        spyx_nir.to_nir(model, {"input": (3,)}, {"output": (4,)})
+
+
 def test_to_nir_quantized_raises():
     """NIR cannot carry quantization (fp32 weights + continuous time constants,
     no int8/scale fields), so exporting a qwix-quantized model must raise a

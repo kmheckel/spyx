@@ -24,7 +24,7 @@ model = snn.Sequential(
     nnx.Linear(128, 64, use_bias=False, rngs=rngs),
     snn.LIF((64,), beta=0.8, rngs=rngs),
     nnx.Linear(64, 20, use_bias=False, rngs=rngs),
-    snn.LI((20,), rngs=rngs),
+    snn.LIF((20,), beta=0.8, rngs=rngs),
 )
 
 nir_graph = snir.to_nir(
@@ -45,7 +45,7 @@ nir.write("model.nir", nir_graph)
 Two conventions to be aware of:
 
 - `dt` is the simulation timestep used to convert Spyx's discrete decay factors into NIR's continuous time constants: `tau = dt / (1 - beta)`. Use the same `dt` on export and import.
-- Layers `to_nir` doesn't recognise are **skipped with a printed warning**, not an error — check the output when exporting custom stacks.
+- Layers `to_nir` cannot map to a NIR node (for example the non-spiking `LI` readout or `ALIF`) raise `NotImplementedError`: the export never returns a graph that leaves out part of the model. End a network you intend to export on a supported layer.
 
 ## Export a recurrent model
 
