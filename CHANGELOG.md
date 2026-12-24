@@ -11,6 +11,8 @@ All notable changes to Spyx are documented here. This project adheres to
   to a NIR node (for example `LI` or `ALIF`) instead of printing a warning and
   skipping it. A skipped layer left its predecessor wired straight to the next
   node, so the exported graph described a different network.
+  `ActivityRegularization` and `nnx.Dropout`, which do nothing at inference, are
+  still left out.
 
 ### Fixed
 
@@ -25,6 +27,12 @@ All notable changes to Spyx are documented here. This project adheres to
   amounts. They were exported as `dilation=1`, `groups=1` and a stride-less
   `'same'`. Padding that NIR's symmetric pads cannot reproduce now raises
   `NotImplementedError`. `from_nir` imports the dilation.
+- **`spyx.nir.to_nir`** writes input gains that match Spyx's `V = beta * V + x`
+  under a forward-Euler step: `r = tau / dt` for leaky neurons, `r = 1 / dt` for
+  `IF` / `RIF`, and `w_in = tau_syn / dt` for `CuBaLIF` / `RCuBaLIF`. `r` was
+  `beta` (or 1), so other NIR tools ran exported neurons with far too little
+  input. Spyx round trips are unchanged; **re-export graphs made for other
+  tools**.
 
 ## [1.0.0] — 2026-07-06
 

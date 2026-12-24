@@ -43,7 +43,9 @@ neurons and lifting RNN subgraphs into `RLIF` / `RCuBaLIF`.
 Spyx's LIF recurrence is `V = β·V + x - spikes·threshold` with **no `(1-β)`
 scaling on the input term**. `to_nir` emits `β = 1 - dt/τ` and `from_nir`
 reconstructs it symmetrically, so **every Spyx → NIR → Spyx round-trip is
-exact** (this is what `tests/test_nir.py` checks).
+exact** (this is what `tests/test_nir.py` checks). For other tools, `to_nir`
+writes the gain that reproduces this recurrence under forward Euler
+(`r = tau / dt`; `1 / dt` for `IF`; `w_in = tau_syn / dt`).
 
 Caveat for **foreign** NIR graphs (authored by another toolchain with a
 different discretization convention): the imported Spyx model will have

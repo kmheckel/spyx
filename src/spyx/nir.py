@@ -10,6 +10,7 @@ from .nn import (
     PSU_LIF,
     RIF,
     RLIF,
+    ActivityRegularization,
     CuBaLIF,
     Flatten,
     RCuBaLIF,
@@ -144,6 +145,16 @@ def _nir_to_spyx_param(arr):
     """Transpose a channels-first (C, H, W) NIR param to channels-last (H, W, C)."""
     a = np.asarray(arr)
     return a.transpose(1, 2, 0) if a.ndim == 3 else a
+
+
+def _input_gain(tau, dt):
+    """NIR ``r`` (or ``w_in``) that makes one ``dt`` step add the input unscaled.
+
+    Spyx neurons compute ``V = beta * V + x``. A forward-Euler step of NIR's
+    ``tau * dv/dt = (v_leak - v) + r * I`` with ``beta = 1 - dt / tau`` adds
+    ``(dt / tau) * r * I``, which is ``I`` when ``r = tau / dt``.
+    """
+    return tau / dt
 
 
 def _pair(value):
@@ -441,16 +452,17 @@ def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
     v_leak = np.zeros(hidden_shape)
 
     if isinstance(layer, RIF):
-        lif = nir.IF(r=np.ones(hidden_shape), v_threshold=threshold)
+        lif = nir.IF(r=np.full(hidden_shape, 1 / dt), v_threshold=threshold)
     elif isinstance(layer, RLIF):
         beta = np.array(layer.beta[...])
         if beta.ndim == 0:
             beta = np.full(hidden_shape, beta)
+        tau = dt / (1 - beta)
         lif = nir.LIF(
-            tau=dt / (1 - beta),
+            tau=tau,
             v_threshold=threshold,
             v_leak=v_leak,
-            r=beta,
+            r=_input_gain(tau, dt),
         )
     else:  # RCuBaLIF
         alpha = np.array(layer.alpha[...])
@@ -459,12 +471,14 @@ def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
             alpha = np.full(hidden_shape, alpha)
         if beta.ndim == 0:
             beta = np.full(hidden_shape, beta)
+        tau_mem, tau_syn = dt / (1 - beta), dt / (1 - alpha)
         lif = nir.CubaLIF(
-            tau_mem=dt / (1 - beta),
-            tau_syn=dt / (1 - alpha),
+            tau_mem=tau_mem,
+            tau_syn=tau_syn,
             v_threshold=threshold,
             v_leak=v_leak,
-            r=beta,
+            r=_input_gain(tau_mem, dt),
+            w_in=_input_gain(tau_syn, dt),
         )
 
     # NIR Linear weight is (out, in); spyx recurrent_w is (in, out).
@@ -522,7 +536,8 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
         ``docs/how-to/deploy.md``).
     :raises NotImplementedError: if a layer has no NIR mapping (for example
         ``LI``, ``ALIF`` or ``ResonateFire``), so the export never returns a
-        graph that leaves out part of the model; or if a conv's padding needs
+        graph that leaves out part of the model (``ActivityRegularization``
+        and ``nnx.Dropout`` are omitted: they do nothing at inference); or if a conv's padding needs
         more padding on one side than NIR's symmetric pads can express (for
         example a 3x3 ``SAME`` conv with stride 2 on an even input size)."""
 
@@ -637,32 +652,41 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
                 padding=padding,
             )
 
+        elif isinstance(layer, (ActivityRegularization, nnx.Dropout)):
+            # Training-time helpers that pass their input through at inference,
+            # so leaving them out does not change the exported network.
+            continue
+
         elif isinstance(layer, IF):
             # nir.IF requires array-valued r / v_threshold shaped to the layer.
             # cur_shape carries spatial dims when the neuron follows a conv.
+            # dv/dt = r * I, so r = 1 / dt adds the input unscaled each step.
             nodes[node_key] = nir.IF(
-                r=np.ones(cur_shape, dtype=np.float32),
+                r=np.full(cur_shape, 1 / dt, dtype=np.float32),
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
             )
 
         elif isinstance(layer, LIF):
             beta = _spyx_param_to_nir(layer.beta[...], cur_shape)
+            tau = dt / (1 - beta)
             nodes[node_key] = nir.LIF(
-                tau=dt / (1 - beta),
+                tau=tau,
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
-                r=beta,
+                r=_input_gain(tau, dt),
             )
 
         elif isinstance(layer, CuBaLIF):
             alpha = _spyx_param_to_nir(layer.alpha[...], cur_shape)
             beta = _spyx_param_to_nir(layer.beta[...], cur_shape)
+            tau_mem, tau_syn = dt / (1 - beta), dt / (1 - alpha)
             nodes[node_key] = nir.CubaLIF(
-                tau_mem=dt / (1 - beta),
-                tau_syn=dt / (1 - alpha),
+                tau_mem=tau_mem,
+                tau_syn=tau_syn,
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
-                r=beta,
+                r=_input_gain(tau_mem, dt),
+                w_in=_input_gain(tau_syn, dt),
             )
 
         elif isinstance(layer, (RIF, RLIF, RCuBaLIF)):
@@ -676,16 +700,17 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             # reset PSU_LIF does not have. Instead we export the exact two-part
             # decomposition NIR *can* represent faithfully:
             #   nir.LI       -- the reset-free linear membrane (tau=dt/(1-beta),
-            #                   v_leak=0, r=1), identical to PSU_LIF's recurrence;
+            #                   v_leak=0, r=tau/dt), same as to PSU_LIF's recurrence;
             #   nir.Threshold-- the pointwise spike rule s = (V > threshold),
             #                   matching the heaviside forward of the surrogate.
             # This pair round-trips back into a single PSU_LIF (see _build_model)
             # and carries no reset-semantics gap.
             beta = np.clip(_spyx_param_to_nir(layer.beta[...], cur_shape), 0.0, 1.0)
             thr_key = f"{node_key}_threshold"
+            tau = dt / (1 - beta)
             nodes[node_key] = nir.LI(
-                tau=dt / (1 - beta),
-                r=np.ones(cur_shape, dtype=np.float32),
+                tau=tau,
+                r=_input_gain(tau, dt),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
             )
             nodes[thr_key] = nir.Threshold(
