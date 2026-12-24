@@ -19,6 +19,12 @@ All notable changes to Spyx are documented here. This project adheres to
   range, so the last channel only fired at `x == max_val` (with 4 channels,
   values in `[0, 1)` landed in 3 channels only). Values away from `min_val`
   and `max_val` can map to a different channel than before.
+- **`spyx.nir.to_nir`** exports `nnx.Conv` `kernel_dilation` and
+  `feature_group_count` (grouped kernels as the equivalent dense kernel, which
+  nir 1.0.7 can type-check), and writes strided `SAME` padding as explicit pad
+  amounts. They were exported as `dilation=1`, `groups=1` and a stride-less
+  `'same'`. Padding that NIR's symmetric pads cannot reproduce now raises
+  `NotImplementedError`. `from_nir` imports the dilation.
 
 ## [1.0.0] — 2026-07-06
 
