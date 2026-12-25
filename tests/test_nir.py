@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 import nir
+import numpy as np
 import pytest
 from flax import nnx
 
@@ -116,6 +117,36 @@ def test_nir_export_import_conv_valid_padding():
         6,
         6,
     )
+
+
+@pytest.mark.parametrize(
+    ("size", "conv_kwargs"),
+    [
+        (8, {"kernel_dilation": 2}),
+        (8, {"feature_group_count": 2}),
+        (9, {"strides": 2}),  # SAME pads (1, 1)
+        (8, {"strides": 2, "padding": [(1, 0), (1, 0)]}),  # high pad never read
+    ],
+)
+def test_nir_export_import_conv_attributes(size, conv_kwargs):
+    """Dilation, feature groups and strided SAME padding must survive the round
+    trip (they were exported as dilation=1, groups=1 and a stride-less 'same').
+    """
+    conv = nnx.Conv(2, 4, (3, 3), rngs=nnx.Rngs(0), **conv_kwargs)
+    x = jax.random.normal(jax.random.PRNGKey(14), (4, 3, size, size, 2))
+    out_shape = conv(x[0]).shape[1:]  # (H', W', C_out)
+    original = nn.Sequential(conv, nn.IF(out_shape))
+    _roundtrip(original, (2, size, size), (4, *out_shape[:2]), x)
+
+
+@pytest.mark.parametrize("conv_kwargs", [{"strides": 2}, {"padding": [(0, 1), (0, 1)]}])
+def test_to_nir_conv_asymmetric_padding_raises(conv_kwargs):
+    """NIR pads both sides equally. On 8x8, SAME with stride 2 needs (0, 1),
+    which a symmetric pad cannot reproduce, so the export must refuse it.
+    """
+    original = nn.Sequential(nnx.Conv(2, 4, (3, 3), rngs=nnx.Rngs(0), **conv_kwargs))
+    with pytest.raises(NotImplementedError, match="padding"):
+        spyx_nir.to_nir(original, {"input": (2, 8, 8)}, {"output": (4, 4, 4)})
 
 
 def test_nir_export_import_sumpool_same_padding():
@@ -267,6 +298,81 @@ def test_nir_export_resonatefire_not_implemented():
     )
     with pytest.raises(NotImplementedError, match="ResonateFire"):
         spyx_nir.to_nir(model, {"input": (8,)}, {"output": (6,)})
+
+
+@pytest.mark.parametrize("layer_cls", [nn.LI, nn.ALIF])
+def test_to_nir_unsupported_layer_raises(layer_cls):
+    """A layer without a NIR mapping must abort the export.
+
+    Skipping it wires the previous node straight to the next one, so the
+    returned graph describes a different network (here the Linear layer
+    without the neuron that follows it).
+    """
+    rngs = nnx.Rngs(0)
+    model = nn.Sequential(
+        nnx.Linear(3, 4, rngs=rngs),
+        layer_cls((4,), rngs=rngs),
+    )
+    with pytest.raises(NotImplementedError, match=rf"\({layer_cls.__name__}\)"):
+        spyx_nir.to_nir(model, {"input": (3,)}, {"output": (4,)})
+
+
+@pytest.mark.parametrize("dt", [1, 1e-4])
+@pytest.mark.parametrize(
+    "neuron",
+    [nn.IF, nn.LIF, nn.CuBaLIF, nn.PSU_LIF, nn.RIF, nn.RLIF, nn.RCuBaLIF],
+)
+def test_exported_neuron_matches_forward_euler(neuron, dt):
+    """The exported node itself must integrate its input as Spyx does.
+
+    Round trips cannot see this: ``from_nir`` ignores ``r`` and ``w_in``. Here a
+    forward-Euler step of the NIR equations is compared with Spyx's membrane,
+    with the threshold out of reach so that no reset takes part. The current is
+    updated before the membrane, as in Spyx; a simulator that updates both at
+    once has the same current-based membrane one step later.
+    """
+    decays = {
+        nn.LIF: {"beta": 0.9},
+        nn.RLIF: {"beta": 0.9},
+        nn.PSU_LIF: {"beta": 0.9},
+        nn.CuBaLIF: {"alpha": 0.7, "beta": 0.9},
+        nn.RCuBaLIF: {"alpha": 0.7, "beta": 0.9},
+    }.get(neuron, {})
+    layer = neuron((3,), threshold=1e6, rngs=nnx.Rngs(0), **decays)
+    graph = spyx_nir.to_nir(nn.Sequential(layer), {"input": (3,)}, {"output": (3,)}, dt)
+    node = graph.nodes["layer_0"]
+    if isinstance(node, nir.NIRGraph):
+        node = node.nodes["layer_0.lif"]
+
+    xs = np.random.default_rng(0).normal(size=(30, 3))
+    state = layer.initial_state(1)
+    v, i = np.zeros(3), np.zeros(3)
+    for x in xs:
+        _, state = layer(jnp.asarray(x, jnp.float32)[None], state)
+        if isinstance(node, nir.IF):
+            v = v + dt * node.r * x
+        elif isinstance(node, nir.CubaLIF):
+            i = i + dt / node.tau_syn * (node.w_in * x - i)
+            v = v + dt / node.tau_mem * (node.v_leak - v + node.r * i)
+        else:
+            v = v + dt / node.tau * (node.v_leak - v + node.r * x)
+        membrane = np.asarray(jax.tree.leaves(state)[0]).reshape(-1)[:3]
+        np.testing.assert_allclose(v, membrane, atol=1e-4)
+
+
+def test_to_nir_omits_inference_identities():
+    """Layers that do nothing at inference are left out, not refused."""
+    rngs = nnx.Rngs(0)
+    plain = [nnx.Linear(3, 4, rngs=rngs), nn.LIF((4,), beta=0.8, rngs=rngs)]
+    helpers = [nnx.Dropout(0.5, rngs=rngs), nn.ActivityRegularization((4,))]
+    shapes = ({"input": (3,)}, {"output": (4,)})
+    graph = spyx_nir.to_nir(
+        nn.Sequential(plain[0], helpers[0], plain[1], helpers[1]), *shapes
+    )
+    ref, _ = nn.run(nn.Sequential(*plain), x := jnp.ones((6, 2, 3)))
+    _, out = spyx_nir.from_nir(graph, x, dt=1)
+    assert len(graph.nodes) == 4
+    assert jnp.allclose(ref, out, atol=1e-5)
 
 
 def test_to_nir_quantized_raises():

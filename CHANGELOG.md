@@ -3,6 +3,38 @@
 All notable changes to Spyx are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`spyx.nir.to_nir`** raises `NotImplementedError` for a layer it cannot map
+  to a NIR node (for example `LI` or `ALIF`) instead of printing a warning and
+  skipping it. A skipped layer left its predecessor wired straight to the next
+  node, so the exported graph described a different network.
+  `ActivityRegularization` and `nnx.Dropout`, which do nothing at inference, are
+  still left out.
+
+### Fixed
+
+- **`spyx.data.angle_code` / `AngleCode`** split `[min_val, max_val]` into
+  `neuron_count` equal-width bins. They used `neuron_count` edges over the
+  range, so the last channel only fired at `x == max_val` (with 4 channels,
+  values in `[0, 1)` landed in 3 channels only). Values away from `min_val`
+  and `max_val` can map to a different channel than before.
+- **`spyx.nir.to_nir`** exports `nnx.Conv` `kernel_dilation` and
+  `feature_group_count` (grouped kernels as the equivalent dense kernel, which
+  nir 1.0.7 can type-check), and writes strided `SAME` padding as explicit pad
+  amounts. They were exported as `dilation=1`, `groups=1` and a stride-less
+  `'same'`. Padding that NIR's symmetric pads cannot reproduce now raises
+  `NotImplementedError`. `from_nir` imports the dilation.
+- **`spyx.nir.to_nir`** writes input gains that match Spyx's `V = beta * V + x`
+  under a forward-Euler step: `r = tau / dt` for leaky neurons, `r = 1 / dt` for
+  `IF` / `RIF`, and `w_in = tau_syn / dt` for `CuBaLIF` / `RCuBaLIF`. `r` was
+  `beta` (or 1), so other NIR tools ran exported neurons with far too little
+  input. (Simulators that update current and membrane at once still run the
+  current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
+  tools**.
+
 ## [1.0.0] — 2026-07-06
 
 The **modernization release** and Spyx's first stable major: Spyx moves from

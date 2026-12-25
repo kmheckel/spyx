@@ -10,6 +10,7 @@ from .nn import (
     PSU_LIF,
     RIF,
     RLIF,
+    ActivityRegularization,
     CuBaLIF,
     Flatten,
     RCuBaLIF,
@@ -146,18 +147,68 @@ def _nir_to_spyx_param(arr):
     return a.transpose(1, 2, 0) if a.ndim == 3 else a
 
 
-def _nnx_pad_to_nir(pad):
+def _input_gain(tau, dt):
+    """NIR ``r`` (or ``w_in``) that makes one ``dt`` step add the input unscaled.
+
+    Spyx neurons compute ``V = beta * V + x``. A forward-Euler step of NIR's
+    ``tau * dv/dt = (v_leak - v) + r * I`` with ``beta = 1 - dt / tau`` adds
+    ``(dt / tau) * r * I``, which is ``I`` when ``r = tau / dt``.
+    """
+    return tau / dt
+
+
+def _pair(value):
+    """Expand an nnx int-or-sequence conv option (None meaning 1) to 2 ints."""
+    values = np.atleast_1d(np.asarray(1 if value is None else value)).astype(int)
+    return tuple(int(v) for v in (values.tolist() * 2 if values.size == 1 else values))
+
+
+def _nnx_pad_to_nir(layer, spatial):
     """Translate an ``nnx.Conv`` padding to NIR's convolution padding form.
 
     NIR accepts the lowercase strings ``'same'`` / ``'valid'`` or explicit
-    (symmetric) integer pad amounts per spatial dim. nnx stores either an
-    uppercase ``'SAME'`` / ``'VALID'`` string or a sequence of ``(low, high)``
-    pairs; NIR only models symmetric padding, so the low pad of each pair is
-    used (spyx never emits asymmetric conv padding).
+    integer pad amounts per spatial dim, applied to both sides. nnx stores an
+    uppercase ``'SAME'`` / ``'VALID'`` string or ``(low, high)`` pairs. NIR's
+    ``'same'`` keeps the input size, which matches nnx ``'SAME'`` only for
+    stride 1, so a strided ``'SAME'`` is written as explicit pad amounts.
+
+    Explicit pads are written as the low pad of each dim. A conv reads the
+    same windows with ``(low, low)`` as with ``(low, high)`` when the output
+    size is unchanged (the extra high pad is never read); otherwise NIR cannot
+    represent the padding and the export is refused.
+
+    :param layer: the ``nnx.Conv`` being exported.
+    :param spatial: its input spatial size ``(N_x, N_y)``.
+    :raises NotImplementedError: if the padding is not symmetric enough for NIR.
     """
+    pad = layer.padding
+    strides = _pair(layer.strides)
     if isinstance(pad, str):
-        return pad.lower()
-    return tuple(int(lo) for (lo, _hi) in pad)
+        if pad.upper() != "SAME" or strides == (1, 1):
+            return pad.lower()
+    span = [
+        d * (k - 1) + 1
+        for d, k in zip(
+            _pair(layer.kernel_dilation), _pair(layer.kernel_size), strict=True
+        )
+    ]
+    if isinstance(pad, str):
+        # nnx SAME: output ceil(n / s), extra pad on the high side.
+        totals = [
+            max(0, (-(-n // s) - 1) * s + w - n)
+            for n, s, w in zip(spatial, strides, span, strict=True)
+        ]
+        pad = [(t // 2, t - t // 2) for t in totals]
+    pairs = [(int(lo), int(hi)) for lo, hi in pad]
+    for n, (lo, hi), s, w in zip(spatial, pairs, strides, span, strict=True):
+        if (n + lo + hi - w) // s != (n + 2 * lo - w) // s:
+            raise NotImplementedError(
+                f"{type(layer).__name__} padding {layer.padding!r} needs (low, "
+                f"high) = ({lo}, {hi}) for input size {n} and stride {s}; NIR "
+                "pads both sides equally and cannot represent it. Use explicit "
+                "symmetric padding or an input size that needs none."
+            )
+    return tuple(lo for lo, _hi in pairs)
 
 
 def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
@@ -190,6 +241,7 @@ def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
             kernel_size=tuple(int(k) for k in node.weight.shape[-2:]),
             strides=strides,
             padding=padding,
+            kernel_dilation=_pair(node.dilation),
             use_bias=node.bias is not None,
             rngs=rngs,
         )
@@ -400,16 +452,17 @@ def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
     v_leak = np.zeros(hidden_shape)
 
     if isinstance(layer, RIF):
-        lif = nir.IF(r=np.ones(hidden_shape), v_threshold=threshold)
+        lif = nir.IF(r=np.full(hidden_shape, 1 / dt), v_threshold=threshold)
     elif isinstance(layer, RLIF):
         beta = np.array(layer.beta[...])
         if beta.ndim == 0:
             beta = np.full(hidden_shape, beta)
+        tau = dt / (1 - beta)
         lif = nir.LIF(
-            tau=dt / (1 - beta),
+            tau=tau,
             v_threshold=threshold,
             v_leak=v_leak,
-            r=beta,
+            r=_input_gain(tau, dt),
         )
     else:  # RCuBaLIF
         alpha = np.array(layer.alpha[...])
@@ -418,12 +471,14 @@ def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
             alpha = np.full(hidden_shape, alpha)
         if beta.ndim == 0:
             beta = np.full(hidden_shape, beta)
+        tau_mem, tau_syn = dt / (1 - beta), dt / (1 - alpha)
         lif = nir.CubaLIF(
-            tau_mem=dt / (1 - beta),
-            tau_syn=dt / (1 - alpha),
+            tau_mem=tau_mem,
+            tau_syn=tau_syn,
             v_threshold=threshold,
             v_leak=v_leak,
-            r=beta,
+            r=_input_gain(tau_mem, dt),
+            w_in=_input_gain(tau_syn, dt),
         )
 
     # NIR Linear weight is (out, in); spyx recurrent_w is (in, out).
@@ -478,7 +533,13 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
         and continuous time constants with no int8/int4 or scale/zero-point
         fields, so it cannot carry quantization; export to NIR *before*
         quantizing (or target ONNX + onnxruntime for an int8 deployment — see
-        ``docs/how-to/deploy.md``)."""
+        ``docs/how-to/deploy.md``).
+    :raises NotImplementedError: if a layer has no NIR mapping (for example
+        ``LI``, ``ALIF`` or ``ResonateFire``), so the export never returns a
+        graph that leaves out part of the model (``ActivityRegularization``
+        and ``nnx.Dropout`` are omitted: they do nothing at inference); or if a conv's padding needs
+        more padding on one side than NIR's symmetric pads can express (for
+        example a 3x3 ``SAME`` conv with stride 2 on an even input size)."""
 
     nodes = {"input": nir.Input(input_shape), "output": nir.Output(output_shape)}
     edges = []
@@ -522,19 +583,34 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             cur_shape = cur_shape[:-1] + (int(layer.kernel.shape[-1]),)
 
         elif isinstance(layer, nnx.Conv):
+            kernel = np.array(layer.kernel[...])
+            groups = int(layer.feature_group_count)
+            if groups > 1:
+                # nir 1.0.7 infers a conv's input channels from weight.shape[1]
+                # and ignores `groups`, so a grouped weight fails type inference.
+                # Export the equivalent dense kernel: each output-channel group
+                # reads only its own input-channel block, zero elsewhere.
+                kh, kw, cin_g, cout = kernel.shape
+                cout_g = cout // groups
+                dense = np.zeros((kh, kw, cin_g * groups, cout), kernel.dtype)
+                for g in range(groups):
+                    dense[
+                        :, :, g * cin_g : (g + 1) * cin_g, g * cout_g : (g + 1) * cout_g
+                    ] = kernel[:, :, :, g * cout_g : (g + 1) * cout_g]
+                kernel = dense
             # NNX Conv is HWIO, NIR is OIHW
-            weight = np.array(layer.kernel[...].transpose((3, 2, 0, 1)))
+            weight = kernel.transpose((3, 2, 0, 1))
             spatial = tuple(cur_shape[-2:])  # (N_x, N_y)
             conv_node = nir.Conv2d(
                 input_shape=spatial,  # required to disambiguate the shape
                 weight=weight,
                 bias=np.array(layer.bias[...]) if layer.bias is not None else None,
-                dilation=1,  # Default
+                dilation=_pair(layer.kernel_dilation),
                 stride=layer.strides,
                 # Honour the layer's actual padding (SAME / VALID / explicit)
                 # instead of assuming SAME, which mis-shapes VALID convs.
-                padding=_nnx_pad_to_nir(layer.padding),
-                groups=1,
+                padding=_nnx_pad_to_nir(layer, spatial),
+                groups=1,  # grouped kernels are exported dense, see above
             )
             nodes[node_key] = conv_node
             # nir.Conv2d infers the exact output shape (C_out, N_x, N_y) from the
@@ -576,32 +652,41 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
                 padding=padding,
             )
 
+        elif isinstance(layer, (ActivityRegularization, nnx.Dropout)):
+            # Training-time helpers that pass their input through at inference,
+            # so leaving them out does not change the exported network.
+            continue
+
         elif isinstance(layer, IF):
             # nir.IF requires array-valued r / v_threshold shaped to the layer.
             # cur_shape carries spatial dims when the neuron follows a conv.
+            # dv/dt = r * I, so r = 1 / dt adds the input unscaled each step.
             nodes[node_key] = nir.IF(
-                r=np.ones(cur_shape, dtype=np.float32),
+                r=np.full(cur_shape, 1 / dt, dtype=np.float32),
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
             )
 
         elif isinstance(layer, LIF):
             beta = _spyx_param_to_nir(layer.beta[...], cur_shape)
+            tau = dt / (1 - beta)
             nodes[node_key] = nir.LIF(
-                tau=dt / (1 - beta),
+                tau=tau,
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
-                r=beta,
+                r=_input_gain(tau, dt),
             )
 
         elif isinstance(layer, CuBaLIF):
             alpha = _spyx_param_to_nir(layer.alpha[...], cur_shape)
             beta = _spyx_param_to_nir(layer.beta[...], cur_shape)
+            tau_mem, tau_syn = dt / (1 - beta), dt / (1 - alpha)
             nodes[node_key] = nir.CubaLIF(
-                tau_mem=dt / (1 - beta),
-                tau_syn=dt / (1 - alpha),
+                tau_mem=tau_mem,
+                tau_syn=tau_syn,
                 v_threshold=_spyx_param_to_nir(layer.threshold, cur_shape),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
-                r=beta,
+                r=_input_gain(tau_mem, dt),
+                w_in=_input_gain(tau_syn, dt),
             )
 
         elif isinstance(layer, (RIF, RLIF, RCuBaLIF)):
@@ -615,16 +700,17 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             # reset PSU_LIF does not have. Instead we export the exact two-part
             # decomposition NIR *can* represent faithfully:
             #   nir.LI       -- the reset-free linear membrane (tau=dt/(1-beta),
-            #                   v_leak=0, r=1), identical to PSU_LIF's recurrence;
+            #                   v_leak=0, r=tau/dt), same as to PSU_LIF's recurrence;
             #   nir.Threshold-- the pointwise spike rule s = (V > threshold),
             #                   matching the heaviside forward of the surrogate.
             # This pair round-trips back into a single PSU_LIF (see _build_model)
             # and carries no reset-semantics gap.
             beta = np.clip(_spyx_param_to_nir(layer.beta[...], cur_shape), 0.0, 1.0)
             thr_key = f"{node_key}_threshold"
+            tau = dt / (1 - beta)
             nodes[node_key] = nir.LI(
-                tau=dt / (1 - beta),
-                r=np.ones(cur_shape, dtype=np.float32),
+                tau=tau,
+                r=_input_gain(tau, dt),
                 v_leak=np.zeros(cur_shape, dtype=np.float32),
             )
             nodes[thr_key] = nir.Threshold(
@@ -659,10 +745,13 @@ def to_nir(model, input_shape, output_shape, dt=1) -> nir.NIRGraph:
             cur_shape = (int(np.prod(cur_shape)),)
 
         else:
-            print(
-                f"[Warning] Layer {type(layer)} not recognized/supported for NIR export."
+            # Skipping the layer would wire its predecessor straight to the next
+            # node, so the returned graph would describe a different network.
+            raise NotImplementedError(
+                f"Layer {i} ({type(layer).__name__}) has no NIR export mapping, "
+                "so the exported graph would not describe this model. Remove "
+                "the layer or replace it with a supported one before exporting."
             )
-            continue
 
         edges.append((prev_node, node_key))
         prev_node = node_key
