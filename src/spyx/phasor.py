@@ -233,9 +233,9 @@ class PhasorMLP(nnx.Module):
 def phase_to_spikes(theta: jax.Array, T: int) -> jax.Array:
     """Convert phases to single-spike-per-cycle spike trains.
 
-    A neuron with phase ``θ ∈ (-π, π]`` fires at timestep ``round((θ + π) /
-    (2π) * T)`` within a cycle of ``T`` ticks. The returned tensor has the time
-    axis prepended.
+    A neuron with phase ``θ ∈ (-π, π]`` fires at timestep ``floor((θ + π) /
+    (2π) * T)`` within a cycle of ``T`` ticks, so tick ``k`` stands for the phases
+    in a bin of width ``2π / T``. The returned tensor has the time axis prepended.
 
     :theta: real array of shape ``(...)``.
     :T: int, number of ticks per cycle.
@@ -254,8 +254,10 @@ def spikes_to_phase(spike_train: jax.Array, T: Optional[int] = None) -> jax.Arra
     """Recover phases from a spike train (inverse of :func:`phase_to_spikes`).
 
     For each unit, computes the spike-time centroid weighted by the spike
-    train, then maps it back to a phase in ``(-π, π]``. If a unit emits no
-    spikes the centroid is undefined; we return ``0`` in that case.
+    train, then maps it to the phase at the centre of that tick's bin. The error
+    of a round trip is at most ``π / T`` and averages to zero; reading the left
+    edge of the bin would shift every phase by ``-π / T`` per layer. If a unit
+    emits no spikes the centroid is undefined; we return ``-π`` in that case.
 
     :spike_train: shape ``(T, ...)``.
     :T: cycle length; defaults to ``spike_train.shape[0]``.
@@ -267,7 +269,9 @@ def spikes_to_phase(spike_train: jax.Array, T: Optional[int] = None) -> jax.Arra
     times = times.reshape((T,) + (1,) * (spike_train.ndim - 1))
     total = jnp.sum(spike_train, axis=0)
     weighted = jnp.sum(times * spike_train, axis=0)
-    centroid = jnp.where(total > 0, weighted / jnp.where(total > 0, total, 1.0), 0.0)
+    centroid = jnp.where(
+        total > 0, weighted / jnp.where(total > 0, total, 1.0) + 0.5, 0.0
+    )
     return ((centroid / T) * 2.0 * jnp.pi) - jnp.pi
 
 

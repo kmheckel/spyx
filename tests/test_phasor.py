@@ -125,9 +125,18 @@ def test_phase_to_spikes_then_spikes_to_phase_round_trip_within_quantisation_err
     T = 64
     spikes = phasor.phase_to_spikes(theta, T)
     recovered = phasor.spikes_to_phase(spikes, T)
-    # Quantisation step is 2π/T; allow up to one bin of error.
-    tol = 2.0 * jnp.pi / T
+    # Quantisation step is 2π/T; decoding at the bin centre leaves half of it.
+    tol = jnp.pi / T + 1e-5
     assert jnp.max(jnp.abs(recovered - theta)) < tol
+
+
+@pytest.mark.parametrize("T", [8, 32, 64])
+def test_phase_codec_is_unbiased(T):
+    """The error must average to zero, or it adds up over stacked layers."""
+    # 100 evenly spaced phases per tick, none of them on a bin edge.
+    theta = -jnp.pi + (jnp.arange(100 * T) + 0.5) * 2 * jnp.pi / (100 * T)
+    recovered = phasor.spikes_to_phase(phasor.phase_to_spikes(theta, T), T)
+    assert jnp.abs(jnp.mean(recovered - theta)) < 0.01 * jnp.pi / T
 
 
 def test_spikes_to_phase_handles_silent_neurons():

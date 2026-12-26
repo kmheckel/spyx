@@ -34,6 +34,9 @@ All notable changes to Spyx are documented here. This project adheres to
   input. (Simulators that update current and membrane at once still run the
   current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
+- **`spyx.phasor.spikes_to_phase`** decodes a spike at the centre of its time bin
+  instead of the left edge, which shifted every phase by `-π / T` on average, once
+  per stacked `SpikingPhasor`.
 
 ## [1.0.0] — 2026-07-06
 
