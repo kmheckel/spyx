@@ -351,12 +351,16 @@ def _default_worker_count() -> int:
 
 
 class GrainLoader:
-    """A wrapper around Grain's DataLoader with a Spyx-compatible interface.
+    """A Grain pipeline with a Spyx-compatible interface.
+
+    Each ``iter()`` is one pass over the dataset. With ``shuffle=True`` the
+    ``n``-th pass is ordered by ``seed + n``, so epochs differ from each other and
+    a new loader with the same ``seed`` repeats them.
 
     :dataset: grain ``MapDataset`` (or any ``len + getitem`` source).
     :batch_size: items per emitted ``State``.
     :shuffle: whether to shuffle sample order.
-    :seed: RNG seed for the sampler.
+    :seed: RNG seed for the order of the first pass.
     :worker_count: number of Grain worker processes. ``None`` picks
         ``_default_worker_count()``; ``0`` disables multiprocessing
         (useful for debugging but slow for tonic-backed sources).
@@ -373,22 +377,26 @@ class GrainLoader:
         if worker_count is None:
             worker_count = _default_worker_count()
 
-        sampler = grain.IndexSampler(
-            num_records=len(dataset),
-            shuffle=shuffle,
-            seed=seed,
-            shard_options=grain.NoSharding(),
-        )
-
-        self.data_loader = grain.DataLoader(
-            data_source=dataset,
-            sampler=sampler,
-            worker_count=worker_count,
-            operations=[grain.Batch(batch_size, drop_remainder=True)],
-        )
+        self.dataset = dataset
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.seed = seed
+        self.worker_count = worker_count
+        self._epoch = 0
 
     def __iter__(self):
-        for batch in self.data_loader:
+        batches = grain.MapDataset.source(self.dataset)
+        if self.shuffle:
+            batches = batches.shuffle(seed=self.seed + self._epoch)
+        self._epoch += 1
+        # Batch before splitting the work: batching inside each worker would drop
+        # one partial batch per worker.
+        batches = batches.batch(self.batch_size, drop_remainder=True).to_iter_dataset()
+        if self.worker_count > 0:
+            batches = batches.mp_prefetch(
+                grain.MultiprocessingOptions(num_workers=self.worker_count)
+            )
+        for batch in batches:
             yield State(obs=batch["obs"], labels=batch["labels"])
 
 
