@@ -34,6 +34,10 @@ All notable changes to Spyx are documented here. This project adheres to
   input. (Simulators that update current and membrane at once still run the
   current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
+- **`spyx.nir.to_nir`** connects the input of a recurrent subgraph (`RIF`,
+  `RLIF`, `RCuBaLIF`) to the neuron. It was connected to `w_rec`, which described
+  `W_rec (x + s)` instead of `x + W_rec s`. Spyx round trips are unchanged;
+  **re-export recurrent graphs made for other tools**.
 
 ## [1.0.0] — 2026-07-06
 
