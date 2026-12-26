@@ -27,6 +27,8 @@ also sparse — store a 1-bit occupancy mask plus only the nonzero codes with
 the density crossover between the dense-k-bit and sparse schemes.
 """
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 
@@ -168,7 +170,9 @@ def unpack_nbit(packed, bits, length, axis=-1):
     return out
 
 
-@jax.custom_vjp
+# ``bits`` sets shapes and loop bounds, so it has to stay a Python int when the
+# function is differentiated through ``lax.scan``, ``jax.jit`` or ``jax.checkpoint``.
+@partial(jax.custom_vjp, nondiff_argnums=(2,))
 def packed_quant_dense(acts, weight, bits, step):
     """``acts @ weight`` with a **k-bit-packed** backward residual.
 
@@ -189,11 +193,11 @@ def _pqd_fwd(acts, weight, bits, step):
         jnp.round(acts / step).astype(jnp.int32) + offset, 0, (1 << bits) - 1
     )
     packed = pack_nbit(codes.astype(jnp.uint32), bits, axis=-1)
-    return out, (packed, acts.shape, weight, bits, step)
+    return out, (packed, acts.shape, weight, step)
 
 
-def _pqd_bwd(residual, g):
-    packed, acts_shape, weight, bits, step = residual
+def _pqd_bwd(bits, residual, g):
+    packed, acts_shape, weight, step = residual
     in_features = acts_shape[-1]
     offset = 1 << (bits - 1)
     codes = unpack_nbit(packed, bits, in_features, axis=-1)
@@ -202,8 +206,8 @@ def _pqd_bwd(residual, g):
     flat_g = g.reshape(-1, weight.shape[-1])
     dweight = flat_acts.T @ flat_g
     dacts = (flat_g @ weight.T).reshape(acts_shape)
-    # gradients w.r.t. the non-differentiable bits / step are zero.
-    return dacts, dweight, None, None
+    # the gradient w.r.t. step is zero.
+    return dacts, dweight, None
 
 
 packed_quant_dense.defvjp(_pqd_fwd, _pqd_bwd)

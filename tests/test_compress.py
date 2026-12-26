@@ -149,6 +149,52 @@ def test_packed_quant_dense_matches_naive_on_grid():
     assert jnp.allclose(gp[1], gn[1], atol=1e-4)  # dweight
 
 
+def _grad_in_scan(dense, acts_seq, weight, step):
+    def loss(w):
+        def body(carry, acts):
+            return carry + jnp.sum(jnp.sin(dense(acts, w, step))), None
+
+        return jax.lax.scan(body, 0.0, acts_seq)[0]
+
+    return jax.grad(loss)(weight)
+
+
+def _grad_of_jit(dense, acts_seq, weight, step):
+    return jax.grad(jax.jit(lambda w: jnp.sum(jnp.sin(dense(acts_seq, w, step)))))(
+        weight
+    )
+
+
+def _grad_of_checkpoint(dense, acts_seq, weight, step):
+    return jax.grad(
+        jax.checkpoint(lambda w: jnp.sum(jnp.sin(dense(acts_seq, w, step))))
+    )(weight)
+
+
+def _jit_of_grad_with_traced_step(dense, acts_seq, weight, step):
+    return jax.jit(jax.grad(lambda w, st: jnp.sum(jnp.sin(dense(acts_seq, w, st)))))(
+        weight, step
+    )
+
+
+@pytest.mark.parametrize(
+    "grad_fn",
+    [_grad_in_scan, _grad_of_jit, _grad_of_checkpoint, _jit_of_grad_with_traced_step],
+)
+def test_packed_quant_dense_gradient_under_transformations(grad_fn):
+    """BPTT differentiates through ``lax.scan``, where ``bits`` must stay static."""
+    bits, step = 4, 0.25
+    codes = jax.random.randint(jax.random.PRNGKey(1), (5, 10, 16), 0, 1 << bits)
+    acts_seq = (codes - (1 << (bits - 1))).astype(jnp.float32) * step
+    weight = jax.random.normal(jax.random.PRNGKey(2), (16, 6))
+
+    packed = grad_fn(
+        lambda a, w, st: packed_quant_dense(a, w, bits, st), acts_seq, weight, step
+    )
+    naive = grad_fn(lambda a, w, st: _naive_dense(a, w), acts_seq, weight, step)
+    assert jnp.allclose(packed, naive, atol=1e-4)
+
+
 def test_sparse_quant_pack_roundtrip_and_footprint():
     """Occupancy-mask + codes packing is exact and beats dense k-bit below crossover."""
     bits, step = 4, 0.25
