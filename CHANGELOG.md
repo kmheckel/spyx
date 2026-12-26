@@ -34,6 +34,10 @@ All notable changes to Spyx are documented here. This project adheres to
   input. (Simulators that update current and membrane at once still run the
   current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
+- **`spyx.quant.quantize`** leaves the recurrent weights of `RIF`, `RLIF` and
+  `RCuBaLIF` in fp32, as documented. Depending on what had been traced before,
+  `mode="ptq"` raised `TraceContextError`, and `mode="qat"` quantized them and
+  also changed the output of unquantized models with the same shapes.
 
 ## [1.0.0] — 2026-07-06
 

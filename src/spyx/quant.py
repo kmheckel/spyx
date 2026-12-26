@@ -167,7 +167,8 @@ def linear_only_rules(
         (``nnx.Linear``) and ``conv_general_dilated`` (``nnx.Conv``). Spiking
         neuron updates are elementwise and use neither, so they stay in fp32
         without needing a path filter. ``einsum`` is intentionally excluded so
-        that SSM state transitions (``spyx.ssm``) keep full precision; pass it
+        that SSM state transitions (``spyx.ssm``) and the recurrent weights of
+        ``RIF`` / ``RLIF`` / ``RCuBaLIF`` keep full precision; pass it
         via ``extra_op_names`` to quantize einsum-based layers too.
     """
     qwix = _require_qwix()
