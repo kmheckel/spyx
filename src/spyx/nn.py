@@ -460,6 +460,17 @@ class CuBaLIF(nnx.Module):
         return jnp.zeros((batch_size,) + tuple(2 * v for v in self.hidden_shape))
 
 
+def _recurrent_input(spikes, recurrent_w):
+    """``spikes @ recurrent_w``, kept in fp32 by :mod:`spyx.quant`.
+
+    qwix intercepts ``dot_general`` while JAX traces. ``@`` is jitted inside JAX
+    and cached for the whole process, so an intercepted trace would also be reused
+    by models that were never quantized. ``einsum`` is a separate op for qwix, which
+    the ``spyx.quant`` rules leave out.
+    """
+    return jnp.einsum("...i,ij->...j", spikes, recurrent_w)
+
+
 class RIF(nnx.Module):
     """
     Recurrent Integrate and Fire neuron model.
@@ -484,7 +495,7 @@ class RIF(nnx.Module):
         """
         # calculate whether spike is generated, and update membrane potential
         spikes = self.spike(V - self.threshold)
-        feedback = spikes @ self.recurrent_w[...]
+        feedback = _recurrent_input(spikes, self.recurrent_w[...])
         V = V + x + feedback - spikes * self.threshold
 
         return spikes, V
@@ -530,7 +541,7 @@ class RLIF(nnx.Module):
         beta = jnp.clip(self.beta[...], 0, 1)
 
         spikes = self.spike(V - self.threshold)
-        feedback = spikes @ self.recurrent_w[...]
+        feedback = _recurrent_input(spikes, self.recurrent_w[...])
         V = beta * V + x + feedback - spikes * self.threshold
 
         return spikes, V
@@ -590,7 +601,7 @@ class RCuBaLIF(nnx.Module):
         # calculate whether spike is generated, and update membrane potential
         spikes = self.spike(V - self.threshold)
         V = V - spikes * self.threshold
-        feedback = spikes @ self.recurrent_w[...]
+        feedback = _recurrent_input(spikes, self.recurrent_w[...])
         current_I = alpha * current_I + x + feedback
         V = beta * V + current_I
 

@@ -76,7 +76,7 @@ qmodel = spyx.quant.quantize(model, sample_x, sample_state, rules=rules)
 
 For anything the shorthands don't cover, build `qwix.QuantizationRule` instances directly. Two fields select what gets quantized, and it is easy to get the first one wrong:
 
-- **`op_names`** — the underlying JAX op to quantize. This is the one you almost always want: `"dot_general"` (dense `nnx.Linear`), `"conv_general_dilated"` (`nnx.Conv`), and `"einsum"` (recurrent / SSM state transitions — usually left in fp32). Spiking neuron updates are elementwise and use none of these, so they stay fp32 automatically.
+- **`op_names`** — the underlying JAX op to quantize. This is the one you almost always want: `"dot_general"` (dense `nnx.Linear`), `"conv_general_dilated"` (`nnx.Conv`), and `"einsum"` (recurrent / SSM state transitions — usually left in fp32). Spiking neuron updates are elementwise and use none of these, so they stay fp32 automatically; the recurrent weights of `RIF` / `RLIF` / `RCuBaLIF` go through `"einsum"`.
 - **`module_path`** — a regex matched with `re.fullmatch` against the `/`-joined **NNX attribute path** (e.g. `core/layers/0`), *not* the class name. Use `".*"` to match everywhere, or a real path like `r".*layers/4"` to target one layer.
 
 !!! warning "`module_path=r\".*Linear.*\"` silently quantizes nothing"
