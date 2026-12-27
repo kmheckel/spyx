@@ -89,7 +89,10 @@ model, (outputs, states) = snir.from_nir(
 Reuse the returned `model` directly for further inference with `spyx.nn.run`.
 
 !!! note "Graph topology"
-    The importer assumes a linear input → ... → output chain of edges. Arbitrary branching NIR graphs are not supported.
+    The importer assumes a linear input → ... → output chain of edges. Arbitrary branching NIR graphs are not supported and raise `ValueError`.
+
+!!! note "Unsupported nodes"
+    `from_nir` raises `NotImplementedError` for a node with no Spyx equivalent (for example `nir.Scale` or `nir.Delay`), and for a neuron whose `v_leak` or `v_reset` is not zero. A bias on a recurrent weight is moved to the `nir.Affine` just before the neuron, and refused if there is none.
 
 ## Fix parameter ordering after external optimizers
 
