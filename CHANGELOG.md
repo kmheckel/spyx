@@ -38,6 +38,10 @@ All notable changes to Spyx are documented here. This project adheres to
   loaders) stops after one pass over the dataset. It repeated the dataset
   forever, so `for batch in dl.train_epoch()` and `spyx.optimize.fit` never left
   the first epoch. With `shuffle=True` each pass now has its own order.
+- **`spyx.nir.to_nir`** connects the input of a recurrent subgraph (`RIF`,
+  `RLIF`, `RCuBaLIF`) to the neuron. It was connected to `w_rec`, which described
+  `W_rec (x + s)` instead of `x + W_rec s`. Spyx round trips are unchanged;
+  **re-export recurrent graphs made for other tools**.
 
 ## [1.0.0] — 2026-07-06
 
