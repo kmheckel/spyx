@@ -37,20 +37,19 @@ def test_integral_crossentropy_finite_and_decreases_for_correct_label():
     assert l_correct < l_wrong
 
 
-def test_mse_spikerate_zero_when_matched():
-    mse = fn.mse_spikerate(sparsity=0.5, smoothing=0.0, time_axis=1)
-    # T=4, sparsity=0.5 => target rate scaled by sparsity * T = 2.
-    # Build traces whose mean over time is 0.5 for the correct class only.
-    # mean(traces, axis=1) shape -> [B, C]; we want logits == [[2., 0.]] after the loss
-    # multiplies labels by sparsity*T (= 2). To do that, mean over time must be [0.5, 0.0].
-    # But the loss does jnp.mean(traces, axis=1) which gives the trace mean, not 2*trace mean.
-    # So set traces such that mean = [0.5, 0.0] but labels * sparsity * t = [2, 0]. That mismatches.
-    # Instead: use sparsity=1.0 so labels * 1 * T = [T, 0] = [4, 0], and pick traces with mean
-    # equal to [4, 0] across all timesteps => set traces all 4s and 0s.
-    mse = fn.mse_spikerate(sparsity=1.0, smoothing=0.0, time_axis=1)
-    traces = jnp.tile(jnp.array([[4.0, 0.0]]), (1, 4, 1))
+@pytest.mark.parametrize("T", [4, 20, 100])
+def test_mse_spikerate_minimal_at_target_rate(T):
+    """The target is a rate: a quarter of the steps, whatever the duration."""
+    mse = fn.mse_spikerate(sparsity=0.25, smoothing=0.0, time_axis=1)
     targets = jnp.array([0])
-    assert mse(traces, targets) == 0.0
+
+    def loss_at(rate):
+        spikes = (jnp.arange(T) < rate * T).astype(jnp.float32)
+        return float(mse(jnp.stack([spikes, jnp.zeros(T)], axis=-1)[None], targets))
+
+    assert loss_at(0.25) == pytest.approx(0.0, abs=1e-12)
+    assert loss_at(0.0) > 0.01
+    assert loss_at(1.0) > loss_at(0.5) > 0.01
 
 
 def test_silence_reg_penalises_low_spikers():

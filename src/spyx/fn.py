@@ -157,18 +157,18 @@ def mse_spikerate(
 ) -> LossFn:
     """Calculate the mean squared error of the mean spike rate. Allows for label smoothing to discourage silencing the other neurons in the readout layer.
 
-    :param sparsity: the percentage of the time you want the neurons to spike
+    :param sparsity: fraction of the time steps, in [0, 1], on which you want the
+        neuron of the correct class to spike
     :param smoothing: [optional] rate at which to smooth labels.
     :return: Mean-Squared-Error loss function on the spike rate that takes SNN output traces and integer index labels.
     """
 
     def _mse_spikerate(traces, targets):
         _check_traces_vs_targets(traces, targets, time_axis, "mse_spikerate")
-        t = traces.shape[time_axis]
-        logits = jnp.mean(traces, axis=time_axis)  # time axis.
+        rates = jnp.mean(traces, axis=time_axis)
         labels = optax.smooth_labels(
-            jax.nn.one_hot(targets, logits.shape[-1]), smoothing
+            jax.nn.one_hot(targets, rates.shape[-1]), smoothing
         )
-        return jnp.mean(optax.squared_error(logits, labels * sparsity * t))
+        return jnp.mean(optax.squared_error(rates, labels * sparsity))
 
     return jax.jit(_mse_spikerate)

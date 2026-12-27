@@ -5,6 +5,13 @@ All notable changes to Spyx are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- **`spyx.fn.mse_spikerate`** compares the mean spike rate with `sparsity`. It
+  compared it with `sparsity * T`, a spike count, so for `sparsity * T >= 1` the
+  correct class was pushed to spike on every step whatever `sparsity` was. Loss
+  values change.
+
 ## [1.1.0] — 2026-12-27
 
 Correctness fixes, several of which change numerical results or exported files;
