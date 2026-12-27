@@ -74,7 +74,9 @@ read the entries for the parts of Spyx that you use before you upgrade.
   `TraceContextError` or changed the output of unquantized models.
 - **Docs**: the surrogates in `spyx.axn` have the shape of a noise density but not
   its scale. The peak and area of each one are now documented and tested; the
-  surrogates themselves, `arctan` included, are unchanged.
+  surrogates themselves, `arctan` included, are unchanged. The surrogate comparison
+  tutorial was run again with the corrected straight-through estimator, which does
+  learn, but more slowly than the others.
 
 ## [1.0.0] — 2026-07-06
 
