@@ -46,6 +46,9 @@ All notable changes to Spyx are documented here. This project adheres to
   `RCuBaLIF` in fp32, as documented. Depending on what had been traced before,
   `mode="ptq"` raised `TraceContextError`, and `mode="qat"` quantized them and
   also changed the output of unquantized models with the same shapes.
+- **`spyx.phasor.spikes_to_phase`** decodes a spike at the centre of its time bin
+  instead of the left edge, which shifted every phase by `-π / T` on average, once
+  per stacked `SpikingPhasor`.
 
 ## [1.0.0] — 2026-07-06
 
