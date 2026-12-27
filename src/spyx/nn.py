@@ -657,8 +657,17 @@ class ActivityRegularization(nnx.Module):
 
 
 def PopulationCode(num_classes):
+    """Sum the activity of the population of neurons assigned to each class.
+
+    Neuron ``i`` belongs to class ``i % num_classes``.
+
+    :num_classes: number of classes. The number of neurons must be a multiple of it.
+    :return: function mapping ``[..., neurons]`` to ``[..., num_classes]``.
+    """
+
     def _pop_code(x):
-        return jnp.sum(jnp.reshape(x, (-1, num_classes)), axis=-1)
+        populations = jnp.reshape(x, (*x.shape[:-1], -1, num_classes))
+        return jnp.sum(populations, axis=-2)
 
     return jax.jit(_pop_code)
 

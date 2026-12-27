@@ -5,6 +5,12 @@ All notable changes to Spyx are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- **`spyx.nn.PopulationCode`** sums the neurons of each class and keeps the
+  leading axes: `[..., neurons]` gives `[..., num_classes]`. It summed over the
+  classes and flattened the batch.
+
 ## [1.1.0] — 2026-12-27
 
 Correctness fixes, several of which change numerical results or exported files;

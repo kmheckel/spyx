@@ -388,3 +388,17 @@ def test_activity_reg_accumulates_under_run():
 
     expected = jnp.sum(outputs, axis=0)
     assert jnp.array_equal(accumulated, expected)
+
+
+def test_population_code_sums_each_class_population():
+    """Neuron i votes for class i % num_classes; leading axes are kept."""
+    pop = nn.PopulationCode(2)
+    x = jnp.array([[1.0, 0, 1, 0, 1, 0], [0, 1, 0, 1, 0, 0]])  # [B=2, 3 per class]
+
+    assert jnp.array_equal(pop(x), jnp.array([[3.0, 0.0], [0.0, 2.0]]))
+    assert jnp.array_equal(pop(x[0]), jnp.array([3.0, 0.0]))
+
+    traces = jax.random.normal(jax.random.key(0), (7, 4, 6))  # [T, B, N]
+    out = pop(traces)
+    assert out.shape == (7, 4, 2)
+    assert jnp.allclose(out[5, 3], pop(traces[5, 3]))
