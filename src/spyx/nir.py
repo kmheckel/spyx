@@ -41,7 +41,7 @@ def _create_rnn_subgraph(graph: nir.NIRGraph, lif_nk: str, w_nk: str) -> nir.NIR
         (lif_nk, w_nk),
         (w_nk, lif_nk),
         (lif_nk, f"{sg_key}.output"),
-        (f"{sg_key}.input", w_nk),
+        (f"{sg_key}.input", lif_nk),
     ]
     sg_nodes = {
         lif_nk: graph.nodes[lif_nk],
@@ -443,7 +443,7 @@ def from_nir(
 def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
     """Build the inner NIRGraph subgraph for an RIF / RLIF / RCuBaLIF layer.
 
-    The subgraph mirrors the (input -> wrec, lif <-> wrec, lif -> output)
+    The subgraph mirrors the (input -> lif, lif <-> wrec, lif -> output)
     topology produced by ``_replace_rnn_subgraph_with_nirgraph`` so that a
     Spyx -> NIR -> Spyx roundtrip is symmetric.
     """
@@ -495,7 +495,7 @@ def _spyx_recurrent_to_nirgraph(layer, node_key, dt) -> nir.NIRGraph:
         ),
     }
     sub_edges = [
-        (f"{node_key}.input", w_nk),
+        (f"{node_key}.input", lif_nk),
         (w_nk, lif_nk),
         (lif_nk, w_nk),
         (lif_nk, f"{node_key}.output"),

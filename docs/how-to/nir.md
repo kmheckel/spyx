@@ -50,7 +50,7 @@ Three conventions to be aware of:
 
 ## Export a recurrent model
 
-Recurrent layers need no special handling — `RIF` / `RLIF` / `RCuBaLIF` are exported automatically as 4-node NIR RNN subgraphs (input → W_rec ⇄ LIF → output), the topology other NIR frameworks expect:
+Recurrent layers need no special handling — `RIF` / `RLIF` / `RCuBaLIF` are exported automatically as 4-node NIR RNN subgraphs (input → LIF ⇄ W_rec, LIF → output), so that the neuron receives `x + W_rec · s`:
 
 ```python
 model = snn.Sequential(

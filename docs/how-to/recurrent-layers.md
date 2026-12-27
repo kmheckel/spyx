@@ -90,4 +90,4 @@ spikes_in = phasor.phase_to_spikes(theta, T=32)   # (T, B, features)
 spikes_out = spiking(spikes_in)                   # (T, B, features)
 ```
 
-The codec helpers `phase_to_spikes` / `spikes_to_phase` convert between phases in `(-π, π]` and one-spike-per-cycle trains; round-trip error is bounded by the bin size `2π / T`. See `scripts/phasor_demo.py` and the [Phasor Networks notebook](../examples/phasor/phasor_intro.ipynb) for end-to-end examples, and the [State-Space Models notebook](../examples/ssm/ssm_intro.ipynb) for SSM training runs.
+The codec helpers `phase_to_spikes` / `spikes_to_phase` convert between phases in `(-π, π]` and one-spike-per-cycle trains; round-trip error is at most half a bin, `π / T`. See `scripts/phasor_demo.py` and the [Phasor Networks notebook](../examples/phasor/phasor_intro.ipynb) for end-to-end examples, and the [State-Space Models notebook](../examples/ssm/ssm_intro.ipynb) for SSM training runs.

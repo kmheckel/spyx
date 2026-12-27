@@ -373,3 +373,31 @@ def test_unknown_mode_raises():
     model = snn.Sequential(nnx.Linear(2, 2, rngs=rngs))
     with pytest.raises(ValueError, match="Unknown quantization mode"):
         spyx.quant.quantize(model, jnp.zeros((1, 2)), mode="banana")
+
+
+@needs_qwix
+@pytest.mark.parametrize("mode", ["qat", "ptq"])
+@pytest.mark.parametrize("layer_cls", [snn.RIF, snn.RLIF, snn.RCuBaLIF])
+def test_quantize_leaves_recurrent_layers_in_fp32(layer_cls, mode):
+    """Neither the quantized copy nor the original changes its recurrent product."""
+    layer = layer_cls((16,), rngs=nnx.Rngs(0))
+    layer.recurrent_w[...] = 0.3 * jax.random.normal(jax.random.PRNGKey(1), (16, 16))
+    x = jnp.zeros((4, 16))
+    state = 2 * jax.random.uniform(jax.random.PRNGKey(0), layer.initial_state(4).shape)
+    # The interception happens while tracing, so start from an empty cache.
+    jax.clear_caches()
+    try:
+        qlayer = spyx.quant.quantize(
+            layer,
+            x,
+            state,
+            rules=spyx.quant.spiking_feedforward_rules("int4"),
+            mode=mode,
+        )
+        quantized = qlayer(x, state)[1]
+        after = layer(x, state)[1]
+    finally:
+        jax.clear_caches()
+    expected = layer(x, state)[1]
+    assert jnp.allclose(after, expected, atol=1e-5)
+    assert jnp.allclose(quantized, expected, atol=1e-5)

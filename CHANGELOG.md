@@ -34,6 +34,21 @@ All notable changes to Spyx are documented here. This project adheres to
   input. (Simulators that update current and membrane at once still run the
   current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
+- **`spyx.data.GrainLoader`** (and so `train_epoch()` / `test_epoch()` of the
+  loaders) stops after one pass over the dataset. It repeated the dataset
+  forever, so `for batch in dl.train_epoch()` and `spyx.optimize.fit` never left
+  the first epoch. With `shuffle=True` each pass now has its own order.
+- **`spyx.nir.to_nir`** connects the input of a recurrent subgraph (`RIF`,
+  `RLIF`, `RCuBaLIF`) to the neuron. It was connected to `w_rec`, which described
+  `W_rec (x + s)` instead of `x + W_rec s`. Spyx round trips are unchanged;
+  **re-export recurrent graphs made for other tools**.
+- **`spyx.quant.quantize`** leaves the recurrent weights of `RIF`, `RLIF` and
+  `RCuBaLIF` in fp32, as documented. Depending on what had been traced before,
+  `mode="ptq"` raised `TraceContextError`, and `mode="qat"` quantized them and
+  also changed the output of unquantized models with the same shapes.
+- **`spyx.phasor.spikes_to_phase`** decodes a spike at the centre of its time bin
+  instead of the left edge, which shifted every phase by `-π / T` on average, once
+  per stacked `SpikingPhasor`.
 
 ## [1.0.0] — 2026-07-06
 

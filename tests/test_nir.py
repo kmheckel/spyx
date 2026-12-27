@@ -436,3 +436,45 @@ if __name__ == "__main__":
     test_nir_psu_lif_li_tau_matches_beta()
     test_from_nir_return_all_states()
     print("NIR tests passed!")
+
+
+@pytest.mark.parametrize("layer_cls", [nn.RIF, nn.RLIF, nn.RCuBaLIF])
+def test_nir_recurrent_edges_describe_the_layer(layer_cls):
+    """Running the exported subgraph along its edges reproduces the Spyx layer.
+
+    Round trips cannot see a wrong edge, because ``from_nir`` reads the nodes of
+    the subgraph and not its edges. Each node input is the sum of its
+    predecessors; neurons take forward-Euler steps with Spyx's reset.
+    """
+    size, steps = 4, 50
+    layer = layer_cls((size,), rngs=nnx.Rngs(0))
+    layer.recurrent_w[...] = 0.5 * jax.random.normal(jax.random.PRNGKey(1), (size,) * 2)
+    graph = spyx_nir.to_nir(
+        layer, {"input": np.array([size])}, {"output": np.array([size])}
+    ).nodes["layer_0"]
+    lif, w_rec = graph.nodes["layer_0.lif"], graph.nodes["layer_0.w_rec"].weight
+
+    x = np.asarray(jax.random.uniform(jax.random.PRNGKey(0), (steps, size)))
+    v, current, out = np.zeros(size), np.zeros(size), []
+    for x_t in x:
+        spikes = (v > lif.v_threshold).astype(float)
+        value = {"layer_0.input": x_t, "layer_0.lif": spikes}
+
+        def total_input(node, value=value):
+            return sum(value[a] for a, b in graph.edges if b == node)
+
+        value["layer_0.w_rec"] = w_rec @ total_input("layer_0.w_rec")
+        drive = total_input("layer_0.lif")
+        if layer_cls is nn.RIF:
+            v = v + lif.r * drive - spikes * lif.v_threshold
+        elif layer_cls is nn.RLIF:
+            v = v + (lif.r * drive - v) / lif.tau - spikes * lif.v_threshold
+        else:
+            v = v - spikes * lif.v_threshold
+            current = current + (lif.w_in * drive - current) / lif.tau_syn
+            v = v + (lif.r * current - v) / lif.tau_mem
+        out.append(spikes)
+
+    ref, _ = nn.run(nn.Sequential(layer), jnp.asarray(x)[:, None, :])
+    assert ref.sum() > 0
+    np.testing.assert_array_equal(np.asarray(ref)[:, 0], np.array(out))
