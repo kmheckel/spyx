@@ -98,6 +98,14 @@ def activation_quant(x: jax.Array, bits: int = 8, eps: float = 1e-5) -> jax.Arra
     return jnp.round(jnp.clip(x * scale, -qmax, qmax)) / scale
 
 
+def _dense(x: jax.Array, w: jax.Array) -> jax.Array:
+    """``x @ w``, left alone by :mod:`spyx.quant`: these weights are already quantised.
+
+    See ``spyx.nn._recurrent_input`` for why ``@`` is not safe under qwix.
+    """
+    return jnp.einsum("...i,ij->...j", x, w)
+
+
 class TernaryLinear(nnx.Module):
     """Dense layer with ternary ``{-1,0,+1}`` weights — a BitNet ``BitLinear``.
 
@@ -129,7 +137,7 @@ class TernaryLinear(nnx.Module):
         w = self.w[...]
         w_ternary, scale = ternary_weights(w)
         w_q = ste(w, w_ternary)  # forward ternary, backward full-precision
-        y = (x @ w_q) * scale  # x @ w_ternary is signed accumulation
+        y = _dense(x, w_q) * scale  # x @ w_ternary is signed accumulation
         if self.bias is not None:
             y = y + self.bias[...]
         return y
@@ -164,7 +172,7 @@ class ShiftAddLinear(nnx.Module):
     def __call__(self, x):
         w = self.w[...]
         w_q = ste(w, power_of_two_weights(w, self.min_exp, self.max_exp))
-        y = x @ w_q
+        y = _dense(x, w_q)
         if self.bias is not None:
             y = y + self.bias[...]
         return y
