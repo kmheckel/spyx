@@ -43,7 +43,7 @@ def unpack(batch_obs):
 
 ### Tune throughput
 
-- `worker_count=` controls Grain multiprocessing. The default (half your cores, capped at 4) cuts first-batch latency from ~30 s to a few seconds at `batch_size=256`; pass `0` to disable multiprocessing when debugging.
+- `worker_count=` controls Grain multiprocessing. The default (half your cores, capped at 4) cuts first-batch latency from ~30 s to a few seconds at `batch_size=256`; pass `0` to disable multiprocessing when debugging. Workers are spawned, so put the code of a script under `if __name__ == "__main__":`; notebooks need nothing special.
 - For maximum throughput, `SHD_loader.prestage(split)` bulk-loads an entire split into a single on-device array (`(n_batches, batch_size, T_packed, C)` packed `uint8` plus labels), matching the "whole dataset in vRAM" pattern from the Spyx paper:
 
 ```python

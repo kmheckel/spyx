@@ -5,6 +5,11 @@ All notable changes to Spyx are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-27
+
+Correctness fixes, several of which change numerical results or exported files;
+read the entries for the parts of Spyx that you use before you upgrade.
+
 ### Changed
 
 - **`spyx.nir.to_nir`** raises `NotImplementedError` for a layer it cannot map
@@ -13,6 +18,16 @@ All notable changes to Spyx are documented here. This project adheres to
   node, so the exported graph described a different network.
   `ActivityRegularization` and `nnx.Dropout`, which do nothing at inference, are
   still left out.
+- **`spyx.axn.custom()`** without arguments is now a straight-through estimator,
+  as documented: the gradient passes through unchanged. It was multiplied by the
+  input `x`, so it was zero at the threshold, negative below it and unbounded far
+  from it. Calls that pass `bwd` are unchanged.
+- **`spyx.nir.from_nir`** raises `ValueError` for a graph that is not a single
+  chain from `input` to `output`. Depending on the order of the edges it looped
+  forever with growing memory, or dropped the extra edges and imported a different
+  network.
+- **`jax` is capped below 0.12.2**, which current flax releases (up to 0.12.12)
+  cannot import, so that `pip install spyx` works again.
 
 ### Fixed
 
@@ -49,6 +64,19 @@ All notable changes to Spyx are documented here. This project adheres to
 - **`spyx.phasor.spikes_to_phase`** decodes a spike at the centre of its time bin
   instead of the left edge, which shifted every phase by `-π / T` on average, once
   per stacked `SpikingPhasor`.
+- **`spyx.data`** loaders work with their default `worker_count` in a plain script.
+  Grain's worker processes raised `UnparsedFlagAccessError` unless the program had
+  parsed absl flags. A script still needs an `if __name__ == "__main__":` guard.
+- **`spyx.experimental`**: the gradient of `packed_quant_dense` works inside
+  `lax.scan`, `jax.jit` and `jax.checkpoint`; `bits` must be a static integer.
+- **`spyx.experimental`**: `spyx.quant.quantize` leaves `TernaryLinear` and
+  `ShiftAddLinear`, whose weights are already quantized, as they are. It raised
+  `TraceContextError` or changed the output of unquantized models.
+- **Docs**: the surrogates in `spyx.axn` have the shape of a noise density but not
+  its scale. The peak and area of each one are now documented and tested; the
+  surrogates themselves, `arctan` included, are unchanged. The surrogate comparison
+  tutorial was run again with the corrected straight-through estimator, which does
+  learn, but more slowly than the others.
 
 ## [1.0.0] — 2026-07-06
 

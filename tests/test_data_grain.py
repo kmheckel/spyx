@@ -1,4 +1,8 @@
 import itertools
+import pathlib
+import subprocess
+import sys
+import tempfile
 
 import jax.numpy as jnp
 import numpy as np
@@ -191,3 +195,32 @@ def test_grain_loader_reshuffles_each_epoch_reproducibly():
     assert sorted(sum(first, [])) == sorted(sum(second, [])) == list(range(10))
     assert first != second
     assert two_epochs() == (first, second)
+
+
+def test_grain_loader_workers_need_no_absl_parsing():
+    """The default uses worker processes; plain scripts never parse absl flags."""
+    script = """
+import numpy as np
+from absl import flags
+from spyx.data import GrainLoader
+
+class Source:
+    def __len__(self):
+        return 10
+    def __getitem__(self, i):
+        return {"obs": np.array([i]), "labels": i}
+
+if __name__ == "__main__":
+    loader = GrainLoader(Source(), 2, shuffle=False, worker_count=2)
+    assert [b.labels.tolist() for b in loader] == [[i, i + 1] for i in range(0, 10, 2)]
+    assert not flags.FLAGS.is_parsed()  # the program's own flags are left alone
+    flags.FLAGS(["prog", "--grain_enable_multiprocess_worker_profiling"])
+    assert flags.FLAGS.grain_enable_multiprocess_worker_profiling
+"""
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / "plain_script.py"
+        path.write_text(script)
+        done = subprocess.run(
+            [sys.executable, str(path)], capture_output=True, text=True, timeout=300
+        )
+    assert done.returncode == 0, done.stderr

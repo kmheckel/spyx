@@ -4,6 +4,7 @@ import grain.python as grain
 import jax
 import jax.numpy as jnp
 import numpy as np
+from absl import flags
 
 try:
     from tonic import datasets, transforms
@@ -350,6 +351,19 @@ def _default_worker_count() -> int:
     return max(1, min(4, n))
 
 
+def _allow_unparsed_grain_flags() -> None:
+    """Let Grain start workers in programs that never parse absl flags.
+
+    Grain reads this flag when it starts worker processes, and absl raises
+    ``UnparsedFlagAccessError`` unless the program runs through ``absl.app``.
+    Marking the one flag as present makes it readable at its current value. The
+    program's own flags, and parsing them later, are not affected.
+    """
+    name = "grain_enable_multiprocess_worker_profiling"
+    if name in flags.FLAGS and not flags.FLAGS.is_parsed():
+        flags.FLAGS[name].present = 1
+
+
 class GrainLoader:
     """A Grain pipeline with a Spyx-compatible interface.
 
@@ -363,7 +377,9 @@ class GrainLoader:
     :seed: RNG seed for the order of the first pass.
     :worker_count: number of Grain worker processes. ``None`` picks
         ``_default_worker_count()``; ``0`` disables multiprocessing
-        (useful for debugging but slow for tonic-backed sources).
+        (useful for debugging but slow for tonic-backed sources). Workers
+        are spawned, so a script that uses them needs an
+        ``if __name__ == "__main__":`` guard.
     """
 
     def __init__(
@@ -393,6 +409,7 @@ class GrainLoader:
         # one partial batch per worker.
         batches = batches.batch(self.batch_size, drop_remainder=True).to_iter_dataset()
         if self.worker_count > 0:
+            _allow_unparsed_grain_flags()
             batches = batches.mp_prefetch(
                 grain.MultiprocessingOptions(num_workers=self.worker_count)
             )

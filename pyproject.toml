@@ -1,6 +1,6 @@
 [project]
 name = "spyx"
-version = "1.0.0"
+version = "1.1.0"
 description = "Spyx: SNNs in JAX"
 authors = [
     { name = "Kade Heckel", email = "kade.heckel@gmail.com" }
@@ -14,6 +14,11 @@ dependencies = [
     # spyx.quant target the newer API; pin accordingly.
     # flax >=0.12.7 fixes a Python 3.14 __annotations__ crash in flax.linen.
     "flax>=0.12.7",
+    # jax 0.12.2 removed a private name that flax (up to 0.12.12) imports, so
+    # `import flax.nnx` fails. Lift the cap once a flax release supports it.
+    "jax<0.12.2",
+    # spyx.data makes one of Grain's absl flags readable for its workers.
+    "absl-py",
     "grain",
 ]
 readme = "README.md"

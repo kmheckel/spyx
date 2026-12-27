@@ -61,27 +61,44 @@ $$
 
 a bump centred at the threshold. This is exactly the surrogate-gradient recipe:
 the forward pass keeps the hard step $H(v)$, the backward pass multiplies by a
-bump $k_\sigma(v)$. **Every named surrogate is the density of a noise
-distribution, and the "smooth spike" it implies is that noise's CDF.** In the
+bump $k_\sigma(v)$. **Every named surrogate has the shape of a noise density, up
+to a constant factor, and the "smooth spike" it implies is that noise's CDF.** In the
 stochastic-neuron reading this kernel is the *escape-noise* firing-probability
 function: $\Pr[\text{spike}] = F_{k_\sigma}(v)$.
 
 ### The `spyx.axn` surrogates, read as smoothing kernels
 
 Each factory in [`spyx.axn`](../reference/axn.md) exposes a backward bump
-$g(x)$. Identifying $g$ with a noise density $k_\sigma$ names the implicit
-smoothing kernel; the sharpness $k$ is an **inverse smoothing width**,
+$g(x)$. Identifying $g$ with a multiple of a noise density $k_\sigma$ names the
+implicit smoothing kernel; the sharpness $k$ is an **inverse smoothing width**,
 $k \sim 1/\sigma$.
 
 | `spyx.axn` factory | surrogate derivative $g(x)$ | implied noise kernel $k_\sigma$ | smoothed spike (CDF) |
 | --- | --- | --- | --- |
-| `tanh(k)` | $\operatorname{sech}^2(kx)$ | logistic / hyperbolic-secant | logistic sigmoid $\tfrac12(1+\tanh kx)$ |
+| `tanh(k)` | $\operatorname{sech}^2(kx)$ | logistic | logistic sigmoid $\tfrac12(1+\tanh kx)$ |
 | `arctan(k)` | $\dfrac{1}{\pi\,(1+(k\pi x)^2)}$ | Cauchy / Lorentzian (heavy-tailed) | $\tfrac1\pi\arctan(k\pi x)+\tfrac12$ |
 | `superspike(k)` | $\dfrac{1}{(1+k\lvert x\rvert)^2}$ | fast-sigmoid (Zenke–Ganguli) | fast sigmoid $\tfrac12\!\left(1+\tfrac{kx}{1+k\lvert x\rvert}\right)$ |
 | `triangular(k)` | $\max(0,\,1-\lvert kx\rvert)$ | triangular (sum of two uniforms) | piecewise-quadratic S-curve |
 | `boxcar(w,h)` | $h\,\mathbb{1}[\lvert x\rvert\le w/2]$ | uniform on $[-w/2,\,w/2]$ | hard-sigmoid (clipped ramp) |
-| `heaviside` / STE | $1$ (identity backward) | improper uniform on $\mathbb R$ | degenerate: infinite-width smoothing |
+| `custom()` (STE) | $1$ (identity backward) | improper uniform on $\mathbb R$ | degenerate: infinite-width smoothing |
 | *(Gaussian)* | $\propto e^{-x^2/2\sigma^2}$ | Gaussian | probit $\Phi(x/\sigma)$ |
+
+The factories fix the *shape* of the bump, not its area. A true density
+integrates to 1; at the default parameters only `boxcar` does:
+
+| factory (defaults) | peak $g(0)$ | area $\int g$ | density is $g$ times |
+| --- | --- | --- | --- |
+| `tanh(k=1)` | $1$ | $2/k = 2$ | $k/2$ |
+| `arctan(k=2)` | $1/\pi \approx 0.32$ | $1/(k\pi) \approx 0.16$ | $k\pi$ |
+| `superspike(k=25)` | $1$ | $2/k = 0.08$ | $k/2$ |
+| `triangular(k=2)` | $1$ | $1/k = 0.5$ | $k$ |
+| `boxcar(w=2, h=0.5)` | $h = 0.5$ | $wh = 1$ | $1/(wh)$ |
+
+The constant multiplies the gradient once per spiking layer that it passes
+through, so swapping surrogates also changes the gradient scale and the balance
+between layers. In particular, `arctan` gradients at the threshold are about three
+times smaller than those of `tanh`, `superspike` and `triangular`. Tune the
+learning rate again when you compare surrogates.
 
 The straight-through estimator is the $\sigma\to\infty$ corner: smooth so hard
 that the density is flat and the backward pass is the identity. The Gaussian row

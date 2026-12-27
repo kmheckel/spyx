@@ -13,6 +13,7 @@ from flax import nnx
 
 import spyx
 import spyx.nn as snn
+from spyx.experimental.matfree import ShiftAddLinear, TernaryLinear
 
 
 def _qwix_installed() -> bool:
@@ -373,6 +374,26 @@ def test_unknown_mode_raises():
     model = snn.Sequential(nnx.Linear(2, 2, rngs=rngs))
     with pytest.raises(ValueError, match="Unknown quantization mode"):
         spyx.quant.quantize(model, jnp.zeros((1, 2)), mode="banana")
+
+
+@needs_qwix
+@pytest.mark.parametrize("mode", ["qat", "ptq"])
+@pytest.mark.parametrize("layer_cls", [TernaryLinear, ShiftAddLinear])
+def test_quantize_leaves_matmul_free_layers_alone(layer_cls, mode):
+    """Their weights are already quantised, and the original must not change."""
+    layer = layer_cls(16, 16, rngs=nnx.Rngs(0))
+    x = jax.random.normal(jax.random.PRNGKey(0), (4, 16))
+    jax.clear_caches()  # the interception happens while tracing
+    try:
+        qlayer = spyx.quant.quantize(
+            layer, x, rules=spyx.quant.spiking_feedforward_rules("int4"), mode=mode
+        )
+        quantized, after = qlayer(x), layer(x)
+    finally:
+        jax.clear_caches()
+    expected = layer(x)
+    assert jnp.allclose(after, expected, atol=1e-5)
+    assert jnp.allclose(quantized, expected, atol=1e-5)
 
 
 @needs_qwix
