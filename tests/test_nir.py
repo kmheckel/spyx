@@ -514,3 +514,109 @@ def test_from_nir_groups_a_flat_recurrent_layer():
     model, _ = spyx_nir.from_nir(graph, jnp.ones((2, 1, 3)))
     assert [type(layer) for layer in model.layers] == [nn.RLIF]
     assert ("rec.input", "rec.lif") in graph.nodes["rec"].edges
+
+
+def _chain(*nodes, size=3):
+    names = [f"n{i}" for i in range(len(nodes))]
+    path = ["input", *names, "output"]
+    return nir.NIRGraph(
+        nodes={
+            "input": nir.Input({"input": np.array([size])}),
+            **dict(zip(names, nodes, strict=True)),
+            "output": nir.Output({"output": np.array([size])}),
+        },
+        edges=list(zip(path[:-1], path[1:], strict=True)),
+    )
+
+
+_ONES = np.ones(3, dtype=np.float32)
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        nir.Scale(10 * _ONES),
+        nir.Threshold(_ONES),
+        nir.I(r=_ONES),
+        nir.Delay(_ONES),
+        nir.CubaLI(tau_mem=2 * _ONES, tau_syn=2 * _ONES, r=_ONES, v_leak=0 * _ONES),
+    ],
+    ids=lambda node: type(node).__name__,
+)
+def test_from_nir_unsupported_node_raises(node):
+    """These nodes were skipped, so the imported model returned its input."""
+    with pytest.raises(NotImplementedError, match=rf"'n0' \({type(node).__name__}\)"):
+        spyx_nir.from_nir(_chain(node), jnp.ones((2, 1, 3)))
+
+
+@pytest.mark.parametrize("field", ["v_leak", "v_reset"])
+def test_from_nir_nonzero_rest_or_reset_raises(field):
+    params = {"tau": 2 * _ONES, "r": _ONES, "v_leak": 0 * _ONES, "v_threshold": _ONES}
+    params[field] = 0.5 * _ONES
+    with pytest.raises(NotImplementedError, match=field):
+        spyx_nir.from_nir(_chain(nir.LIF(**params)), jnp.ones((2, 1, 3)))
+
+
+def test_from_nir_partial_flatten_raises():
+    graph = nir.NIRGraph(
+        nodes={
+            "input": nir.Input({"input": np.array([2, 3, 4])}),
+            "flatten": nir.Flatten(np.array([2, 3, 4]), start_dim=1, end_dim=-1),
+            "output": nir.Output({"output": np.array([2, 12])}),
+        },
+        edges=[("input", "flatten"), ("flatten", "output")],
+    )
+    with pytest.raises(NotImplementedError, match="start_dim"):
+        spyx_nir.from_nir(graph, jnp.ones((2, 1, 3, 4, 2)))
+
+
+def test_from_nir_groups_a_flat_recurrent_if():
+    graph = _flat_recurrent_graph(
+        [
+            ("input", "rec.lif"),
+            ("rec.lif", "rec.w"),
+            ("rec.w", "rec.lif"),
+            ("rec.lif", "output"),
+        ]
+    )
+    graph.nodes["rec.lif"] = nir.IF(r=np.ones(3), v_threshold=np.ones(3))
+    model, _ = spyx_nir.from_nir(graph, jnp.ones((2, 1, 3)))
+    assert [type(layer) for layer in model.layers] == [nn.RIF]
+
+
+def _recurrent_bias_graph(first):
+    ones = np.ones(3)
+    neuron = nir.LIF(tau=2 * ones, r=2 * ones, v_leak=0 * ones, v_threshold=ones)
+    recurrent = nir.NIRGraph(
+        nodes={
+            "input": nir.Input({"input": np.array([3])}),
+            "lif": neuron,
+            "w": nir.Affine(0.2 * np.eye(3), np.array([0.6, 0.0, 0.3])),
+            "output": nir.Output({"output": np.array([3])}),
+        },
+        edges=[("input", "lif"), ("lif", "w"), ("w", "lif"), ("lif", "output")],
+    )
+    return _chain(first, recurrent)
+
+
+def test_from_nir_keeps_recurrent_bias():
+    """The recurrent bias is a constant input, added to the dense layer before."""
+    bias = np.array([0.1, 0.2, 0.3])
+    graph = _recurrent_bias_graph(nir.Affine(np.eye(3), bias))
+    x = jax.random.uniform(jax.random.PRNGKey(0), (20, 1, 3))
+    _, out = spyx_nir.from_nir(graph, x)
+
+    v, spikes = np.zeros(3), []
+    for x_t in np.asarray(x[:, 0]):
+        s = (v > 1).astype(float)
+        spikes.append(s)
+        v = 0.5 * v - s + x_t + bias + 0.2 * s + np.array([0.6, 0.0, 0.3])
+    assert np.sum(spikes) > 0
+    np.testing.assert_array_equal(out[:, 0], spikes)
+    np.testing.assert_array_equal(graph.nodes["n0"].bias, bias)  # unchanged
+
+
+def test_from_nir_recurrent_bias_without_dense_bias_raises():
+    graph = _recurrent_bias_graph(nir.Linear(np.eye(3)))
+    with pytest.raises(NotImplementedError, match="bias"):
+        spyx_nir.from_nir(graph, jnp.ones((2, 1, 3)))

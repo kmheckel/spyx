@@ -1,3 +1,5 @@
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import nir
@@ -75,7 +77,7 @@ def _replace_rnn_subgraph_with_nirgraph(graph: nir.NIRGraph) -> nir.NIRGraph:
                     lif_n = graph.nodes[lif_nk]
                     w_nk = edge1[1]
                     w_n = graph.nodes[w_nk]
-                    is_lif = isinstance(lif_n, (nir.LIF, nir.CubaLIF))
+                    is_lif = isinstance(lif_n, (nir.IF, nir.LIF, nir.CubaLIF))
                     is_dense = isinstance(w_n, (nir.Affine, nir.Linear))
                     w_out_nk = [e[1] for e in graph.edges if e[0] == w_nk]
                     w_in_nk = [e[0] for e in graph.edges if e[1] == w_nk]
@@ -277,6 +279,12 @@ def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
         )
 
     elif isinstance(node, nir.Flatten):
+        if np.size(node.output_type["output"]) != 1:
+            raise NotImplementedError(
+                f"nir.Flatten with start_dim={node.start_dim} and "
+                f"end_dim={node.end_dim} keeps some dimensions; Spyx's Flatten "
+                "keeps none."
+            )
         return Flatten()
 
     elif isinstance(node, nir.NIRGraph):
@@ -291,6 +299,45 @@ def _nir_node_to_spyx_module(node, rngs: nnx.Rngs):
             return RCuBaLIF((lif_size,), threshold=lif_node.v_threshold, rngs=rngs)
 
     return None
+
+
+def _check_rest_and_reset(key, node):
+    """Refuse a neuron that does not rest at, and reset from, 0 as Spyx's do."""
+    for name in ("v_leak", "v_reset"):
+        value = getattr(node, name, None)
+        if value is not None and np.any(np.asarray(value) != 0):
+            raise NotImplementedError(
+                f"NIR node {key!r} ({type(node).__name__}) has a non-zero {name}, "
+                "which Spyx neurons do not have."
+            )
+
+
+def _move_recurrent_bias(nir_graph: nir.NIRGraph, path: list[str]) -> nir.NIRGraph:
+    """Move the bias of each recurrent weight to the dense layer before it.
+
+    Spyx's recurrent layers have no bias. The bias is added to the neuron's input
+    at every step, so adding it to the bias of the ``Affine`` that feeds the
+    neuron gives the same network. ``path`` lists the node keys in order.
+
+    :raises NotImplementedError: if no ``Affine`` comes just before the neuron.
+    """
+    nodes = dict(nir_graph.nodes)
+    for prev, key in zip(path[:-1], path[1:], strict=True):
+        node = nodes[key]
+        if not isinstance(node, nir.NIRGraph):
+            continue
+        _, wrec_node, _ = _parse_rnn_subgraph(node)
+        bias = getattr(wrec_node, "bias", None)
+        if bias is None or not np.any(bias):
+            continue
+        dense = nodes[prev]
+        if not isinstance(dense, nir.Affine):
+            raise NotImplementedError(
+                f"NIR node {key!r} has a recurrent bias. Spyx's recurrent layers "
+                "have none, and it can only be moved to a nir.Affine just before."
+            )
+        nodes[prev] = dataclasses.replace(dense, bias=dense.bias + bias)
+    return nir.NIRGraph(nodes=nodes, edges=nir_graph.edges)
 
 
 def _build_model(nir_graph: nir.NIRGraph, dt: float, rngs: nnx.Rngs) -> Sequential:
@@ -340,6 +387,7 @@ def _build_model(nir_graph: nir.NIRGraph, dt: float, rngs: nnx.Rngs) -> Sequenti
         return ordered_list
 
     sorted_edges = _order_edge_list(nir_graph.edges)
+    nir_graph = _move_recurrent_bias(nir_graph, [src for src, _ in sorted_edges])
 
     # Node keys already consumed by a preceding node (e.g. the nir.Threshold that
     # follows a nir.LI is folded into a single PSU_LIF, so it is not rebuilt as a
@@ -352,6 +400,10 @@ def _build_model(nir_graph: nir.NIRGraph, dt: float, rngs: nnx.Rngs) -> Sequenti
         if src in consumed:
             continue
         node = nir_graph.nodes[src]
+
+        _check_rest_and_reset(src, node)
+        if isinstance(node, nir.NIRGraph):
+            _check_rest_and_reset(src, _parse_rnn_subgraph(node)[0])
 
         # PSU_LIF exports to a reset-free leaky integrator (nir.LI) immediately
         # followed by a nir.Threshold. Recombine that pair back into a single
@@ -377,7 +429,13 @@ def _build_model(nir_graph: nir.NIRGraph, dt: float, rngs: nnx.Rngs) -> Sequenti
             continue
 
         mod = _nir_node_to_spyx_module(node, rngs)
-        if mod:
+        if mod is None:
+            # Skipping the node would import a different network.
+            raise NotImplementedError(
+                f"NIR node {src!r} ({type(node).__name__}) has no Spyx equivalent, "
+                "so the imported model would not describe this graph."
+            )
+        else:
             modules.append(mod)
             node_keys.append(src)
 
@@ -431,6 +489,10 @@ def from_nir(
         Spyx decay factors (must match the ``dt`` used on export).
     :raises ValueError: if the graph is not a single chain from ``input`` to
         ``output`` once its recurrent layers are grouped.
+    :raises NotImplementedError: if a node has no Spyx equivalent (for example
+        ``nir.Scale`` or ``nir.Delay``), a ``nir.Flatten`` keeps some dimensions,
+        a neuron has a non-zero ``v_leak`` or ``v_reset``, or a recurrent weight
+        has a bias and no ``nir.Affine`` comes just before the neuron to take it.
     :param return_all_states: when True, also return the per-layer neuron states
         at *every* timestep (e.g. membrane-potential traces), as a pytree of
         ``(T, B, ...)`` arrays mirroring ``model.initial_state``.

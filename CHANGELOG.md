@@ -5,6 +5,14 @@ All notable changes to Spyx are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- **`spyx.nir.from_nir`** raises `NotImplementedError` for what it cannot import
+  (for example `nir.Scale`, `nir.Delay`, a partial `nir.Flatten`, a non-zero
+  `v_leak` or `v_reset`) instead of leaving it out of the model. The bias of a
+  recurrent weight, which was dropped, is added to the `nir.Affine` before the
+  neuron. A flat recurrent `nir.IF` is imported as `RIF`.
+
 ## [1.1.0] — 2026-12-27
 
 Correctness fixes, several of which change numerical results or exported files;
