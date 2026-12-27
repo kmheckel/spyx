@@ -28,14 +28,15 @@ def heaviside(x: jax.Array) -> jax.Array:
 
 
 def custom(
-    bwd: Callable[[jax.Array], jax.Array] = lambda x: x,
+    bwd: Callable[[jax.Array], jax.Array] = lambda x: jnp.ones_like(x),
     fwd: Callable[[jax.Array], jax.Array] = lambda x: heaviside(x),
 ) -> Activation:
     """Activation with a user-supplied surrogate gradient.
 
     Used as the spiking nonlinearity inside every Spyx neuron. The default
-    ``fwd`` is the Heaviside step and the default ``bwd`` is the identity,
-    which together give the straight-through estimator (STE):
+    ``fwd`` is the Heaviside step and the default ``bwd`` is the constant 1, so
+    the incoming gradient passes through unchanged. Together they give the
+    straight-through estimator (STE):
 
     .. math::
         y = \\mathrm{Heaviside}(x), \\qquad \\frac{\\partial y}{\\partial x} \\approx 1.
@@ -44,7 +45,8 @@ def custom(
     the calling neuron model.
 
     :bwd: Function that computes the surrogate gradient :math:`g(x)` used during
-        the backward pass. Should return an array of the same shape as ``x``.
+        the backward pass. The incoming gradient is multiplied by it. Should
+        return an array of the same shape as ``x``.
     :fwd: Forward activation / spiking function. Defaults to
         :func:`heaviside` centred at zero.
     :return: A JIT-compiled activation function comprised of the specified
@@ -62,13 +64,13 @@ def tanh(k: float = 1) -> Activation:
     """Hyperbolic-tangent surrogate gradient.
 
     The forward pass is the Heaviside step; the backward pass uses the
-    derivative of :math:`\\tanh(kx)`:
+    derivative of :math:`\\tanh(kx)`, scaled to peak at 1:
 
     .. math::
-        g(x) = \\frac{4}{(e^{-kx} + e^{kx})^2}.
+        g(x) = \\mathrm{sech}^2(kx) = \\frac{4}{(e^{-kx} + e^{kx})^2}.
 
-    :k: Slope factor. Larger values make the gradient more peaked around
-        the threshold and closer to a true Heaviside derivative.
+    :k: Slope factor. Larger values make the gradient narrower around the
+        threshold; the peak stays at 1.
     :return: JIT-compiled tanh surrogate gradient function.
     """
 
@@ -128,14 +130,20 @@ def triangular(k: float = 2) -> Activation:
 
 def arctan(k: float = 2) -> Activation:
     """
-    This class implements the Arctangent surrogate gradient activation function for a spiking neuron.
+    Arctangent surrogate gradient.
 
-    The Arctangent function returns a value between -pi/2 and pi/2 for inputs in the range of -Infinity to Infinity.
-    It is often used in the context of spiking neurons because it provides a smooth approximation to the step function
-    that is differentiable everywhere, which is a requirement for gradient-based optimization methods.
+    The forward pass is the Heaviside step; the backward pass has the shape of
+    the derivative of :math:`\\arctan(k \\pi x)`:
 
-    :k: A scaling factor that can be used to adjust the steepness of the
-                      Arctangent function. Default is 2.
+    .. math::
+        g(x) = \\frac{1}{\\pi \\, (1 + (k \\pi x)^2)}.
+
+    The peak is :math:`1/\\pi \\approx 0.32` for every ``k``, while ``tanh``,
+    ``superspike`` and ``triangular`` peak at 1. Allow for the smaller gradients
+    when you swap surrogates, for example by tuning the learning rate again.
+
+    :k: Slope factor. Larger values make the gradient narrower around the
+        threshold. Default is 2.
     :return: JIT compiled arctangent-derived surrogate gradient function.
     """
     k_pi = k * jnp.pi
