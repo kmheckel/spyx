@@ -34,6 +34,10 @@ All notable changes to Spyx are documented here. This project adheres to
   input. (Simulators that update current and membrane at once still run the
   current-based neurons one step late.) Spyx round trips are unchanged; **re-export graphs made for other
   tools**.
+- **`spyx.data.GrainLoader`** (and so `train_epoch()` / `test_epoch()` of the
+  loaders) stops after one pass over the dataset. It repeated the dataset
+  forever, so `for batch in dl.train_epoch()` and `spyx.optimize.fit` never left
+  the first epoch. With `shuffle=True` each pass now has its own order.
 
 ## [1.0.0] — 2026-07-06
 

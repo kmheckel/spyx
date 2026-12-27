@@ -1,3 +1,5 @@
+import itertools
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -154,3 +156,38 @@ if __name__ == "__main__":
         import traceback
 
         traceback.print_exc()
+
+
+class _RangeSource:
+    """Ten records whose label is their index."""
+
+    def __len__(self):
+        return 10
+
+    def __getitem__(self, i):
+        return {"obs": np.array([i]), "labels": i}
+
+
+def _epoch(loader):
+    # Bounded, so that a loader that never stops fails instead of hanging.
+    return [b.labels.tolist() for b in itertools.islice(loader, 20)]
+
+
+def test_grain_loader_epoch_is_finite():
+    loader = data.GrainLoader(_RangeSource(), 4, shuffle=False, worker_count=0)
+    expected = [[0, 1, 2, 3], [4, 5, 6, 7]]  # the partial batch is dropped
+    assert _epoch(loader) == expected
+    assert _epoch(loader) == expected
+
+
+def test_grain_loader_reshuffles_each_epoch_reproducibly():
+    def two_epochs():
+        loader = data.GrainLoader(
+            _RangeSource(), 5, shuffle=True, seed=0, worker_count=0
+        )
+        return _epoch(loader), _epoch(loader)
+
+    first, second = two_epochs()
+    assert sorted(sum(first, [])) == sorted(sum(second, [])) == list(range(10))
+    assert first != second
+    assert two_epochs() == (first, second)
