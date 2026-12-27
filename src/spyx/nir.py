@@ -314,13 +314,29 @@ def _build_model(nir_graph: nir.NIRGraph, dt: float, rngs: nnx.Rngs) -> Sequenti
     def _order_edge_list(edge_list):
         curr_node, next_node = "input", None
         ordered_list = []
+        visited = {curr_node}
         while next_node != "output":
             tup = _find_tuple_with_first_element(edge_list, curr_node)
             if tup is None:
                 break
             ordered_list.append(tup)
             next_node = tup[1]
+            if next_node in visited:
+                raise ValueError(
+                    f"NIR graph has a cycle through node {next_node!r} that is not "
+                    "a recurrent layer Spyx can import. Spyx expects "
+                    "input -> neuron, neuron <-> w_rec, neuron -> output."
+                )
+            visited.add(next_node)
             curr_node = next_node
+        # Following one edge per node is only right for a chain. Leaving edges out
+        # would silently import a different network.
+        skipped = [edge for edge in edge_list if edge not in ordered_list]
+        if skipped:
+            raise ValueError(
+                "Spyx imports NIR graphs that are a single chain from 'input' to "
+                f"'output'; these edges are not part of it: {skipped}"
+            )
         return ordered_list
 
     sorted_edges = _order_edge_list(nir_graph.edges)
@@ -413,6 +429,8 @@ def from_nir(
         leading time axis.
     :param dt: simulation timestep used to convert NIR time constants back to
         Spyx decay factors (must match the ``dt`` used on export).
+    :raises ValueError: if the graph is not a single chain from ``input`` to
+        ``output`` once its recurrent layers are grouped.
     :param return_all_states: when True, also return the per-layer neuron states
         at *every* timestep (e.g. membrane-potential traces), as a pytree of
         ``(T, B, ...)`` arrays mirroring ``model.initial_state``.

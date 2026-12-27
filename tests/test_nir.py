@@ -478,3 +478,39 @@ def test_nir_recurrent_edges_describe_the_layer(layer_cls):
     ref, _ = nn.run(nn.Sequential(layer), jnp.asarray(x)[:, None, :])
     assert ref.sum() > 0
     np.testing.assert_array_equal(np.asarray(ref)[:, 0], np.array(out))
+
+
+def _flat_recurrent_graph(edges):
+    ones = np.ones(3)
+    return nir.NIRGraph(
+        nodes={
+            "input": nir.Input({"input": np.array([3])}),
+            "rec.lif": nir.LIF(tau=2 * ones, r=ones, v_leak=0 * ones, v_threshold=ones),
+            "rec.w": nir.Linear(np.eye(3)),
+            "output": nir.Output({"output": np.array([3])}),
+        },
+        edges=edges,
+    )
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        # The first order used to loop forever; the others dropped the recurrence.
+        "input>rec.w rec.w>rec.lif rec.lif>rec.w rec.lif>output",
+        "input>rec.w rec.w>rec.lif rec.lif>output rec.lif>rec.w",
+        "input>rec.lif input>rec.w rec.w>rec.lif rec.lif>output rec.lif>rec.w",
+    ],
+)
+def test_from_nir_rejects_graphs_it_cannot_represent(edges):
+    graph = _flat_recurrent_graph([tuple(e.split(">")) for e in edges.split()])
+    with pytest.raises(ValueError, match="cycle|not part of it"):
+        spyx_nir.from_nir(graph, jnp.ones((2, 1, 3)))
+
+
+def test_from_nir_groups_a_flat_recurrent_layer():
+    edges = "input>rec.lif rec.lif>rec.w rec.w>rec.lif rec.lif>output"
+    graph = _flat_recurrent_graph([tuple(e.split(">")) for e in edges.split()])
+    model, _ = spyx_nir.from_nir(graph, jnp.ones((2, 1, 3)))
+    assert [type(layer) for layer in model.layers] == [nn.RLIF]
+    assert ("rec.input", "rec.lif") in graph.nodes["rec"].edges
